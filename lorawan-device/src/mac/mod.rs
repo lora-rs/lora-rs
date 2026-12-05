@@ -10,6 +10,7 @@ use crate::{
     region,
 };
 use heapless::Vec;
+use lora_modulation::Modulation;
 use lorawan::maccommands::SerializableMacCommand;
 use lorawan::parser::DevAddr;
 use lorawan::types::DR;
@@ -33,7 +34,6 @@ pub(crate) mod uplink;
 pub(crate) mod certification;
 #[cfg(feature = "multicast")]
 pub(crate) mod multicast;
-#[cfg(any(feature = "certification", feature = "multicast"))]
 pub(crate) mod scheduler;
 
 #[derive(Copy, Clone, Debug)]
@@ -170,13 +170,13 @@ pub(crate) struct Mac {
     /// 1.0.4 join anti-replay counters; `None` keeps the 1.0.2 behavior (random
     /// DevNonce, no JoinNonce check). Set only when a persistent store backs them.
     identity: Option<PersistentIdentity>,
+    /// The uplink scheduler, keeping track of the join airtime budget and
+    /// storing the pending package answers.
+    scheduler: scheduler::Scheduler,
     #[cfg(feature = "certification")]
     certification: certification::Certification,
     #[cfg(feature = "multicast")]
     pub multicast: multicast::Multicast,
-    /// The uplink scheduler; owns the pending package answers.
-    #[cfg(any(feature = "certification", feature = "multicast"))]
-    scheduler: scheduler::Scheduler,
 }
 
 struct BoardEirp {
@@ -201,6 +201,11 @@ pub enum Error {
     DevNonceExhausted,
     /// FCntUp counter has reached 0xFFFF_FFFF, no further uplinks can be prepared.
     SessionExpired,
+    /// A duty-cycle backoff is still pending. Wait `remaining_ms` before the
+    /// next transmission.
+    DutyCycleBackoff {
+        remaining_ms: u32,
+    },
     #[cfg(feature = "multicast")]
     Multicast(multicast::Error),
 }
@@ -209,6 +214,12 @@ pub struct SendData<'a> {
     pub data: &'a [u8],
     pub fport: u8,
     pub confirmed: bool,
+}
+
+/// The airtime in ms of a `frame_len`-byte LoRaWAN frame (MHDR through MIC)
+/// at the given modulation settings, rounded up.
+pub(crate) fn frame_airtime_ms(modulation: &Modulation, frame_len: u8) -> u32 {
+    modulation.time_on_air_us(frame_len).div_ceil(1000) as u32
 }
 
 pub(crate) type Result<T = ()> = core::result::Result<T, Error>;
@@ -229,12 +240,11 @@ impl Mac {
             payload_dropped: false,
             identity: None,
             configuration,
+            scheduler: scheduler::Scheduler::new(),
             #[cfg(feature = "certification")]
             certification: certification::Certification::new(),
             #[cfg(feature = "multicast")]
             multicast: multicast::Multicast::new(),
-            #[cfg(any(feature = "certification", feature = "multicast"))]
-            scheduler: scheduler::Scheduler::new(),
         }
     }
 
@@ -245,7 +255,30 @@ impl Mac {
         rng: &mut RNG,
         credentials: NetworkCredentials,
         buf: &mut RadioBuffer<N>,
+        now_ms: Option<u64>,
     ) -> Result<(radio::TxConfig, RxWindows, u16)> {
+        // A fresh join starts a new cycle and drops any stale interval.
+        if !matches!(self.state, State::Otaa(_)) {
+            self.region.start_join_cycle();
+            self.scheduler.start_join_cycle();
+        }
+        let join_datarate = self.region.get_join_datarate();
+        // Refusal must not consume a channel-walk step.
+        self.region.snapshot_selection();
+        let (mut tx_config, tx_channel) =
+            self.region.create_tx_config(rng, join_datarate, &Frame::Join);
+        tx_config.adjust_power(self.board_eirp.max_power, self.board_eirp.antenna_gain);
+        // A Join-Request is always 23 bytes.
+        let toa_ms = frame_airtime_ms(&tx_config.rf.modulation, 23);
+        if let Some(remaining_ms) = self
+            .scheduler
+            .join_wait_ms(toa_ms, now_ms)
+            .max(self.scheduler.join_retry_wait_ms(rng, now_ms))
+        {
+            self.region.restore_selection();
+            return Err(Error::DutyCycleBackoff { remaining_ms });
+        }
+
         let mut otaa = otaa::Otaa::new(credentials);
         // With a persistent identity the DevNonce is the monotonic counter. The caller
         // commits the increment to the store before transmitting.
@@ -259,15 +292,7 @@ impl Mac {
             None => None,
         };
         let dev_nonce = otaa.prepare_buffer::<RNG, N>(rng, next_dev_nonce, buf);
-        // A Join-Request sent while still in the OTAA state retries the running cycle.
-        if !matches!(self.state, State::Otaa(_)) {
-            self.region.start_join_cycle();
-        }
         self.state = State::Otaa(otaa);
-        let join_datarate = self.region.get_join_datarate();
-        let (mut tx_config, tx_channel) =
-            self.region.create_tx_config(rng, join_datarate, &Frame::Join);
-        tx_config.adjust_power(self.board_eirp.max_power, self.board_eirp.antenna_gain);
         Ok((tx_config, self.rx_windows(&tx_channel), dev_nonce))
     }
 
@@ -279,6 +304,27 @@ impl Mac {
     /// Join via ABP. This does not transmit a join request frame, but instead sets the session.
     pub(crate) fn set_session(&mut self, session: Session) {
         self.state = State::Joined(session);
+    }
+
+    /// Account an attempted unicast uplink of `toa_ms`.
+    pub(crate) fn account_uplink(
+        &mut self,
+        _tx_config: &radio::TxConfig,
+        toa_ms: u32,
+        _now_ms: Option<u64>,
+    ) {
+        trace!("accounting uplink airtime: {} ms", toa_ms);
+    }
+
+    /// Account an attempted Join-Request of `toa_ms`.
+    pub(crate) fn account_join(
+        &mut self,
+        _tx_config: &radio::TxConfig,
+        toa_ms: u32,
+        now_ms: Option<u64>,
+    ) {
+        trace!("accounting join airtime: {} ms", toa_ms);
+        self.scheduler.account_join_budget(toa_ms, now_ms);
     }
 
     /// Prepare the radio buffer for transmitting a data frame and provide the radio configuration
@@ -331,14 +377,7 @@ impl Mac {
 
     /// Check whether a package answer is pending
     pub(crate) fn has_pending_package_answer(&self) -> bool {
-        #[cfg(any(feature = "certification", feature = "multicast"))]
-        {
-            self.scheduler.has_pending_package_answer()
-        }
-        #[cfg(not(any(feature = "certification", feature = "multicast")))]
-        {
-            false
-        }
+        self.scheduler.has_pending_package_answer()
     }
 
     /// Whether a downlink confirmation staged in an RXC listen is pending.
@@ -528,6 +567,8 @@ impl Mac {
                     self.modulation_support,
                 ) {
                     self.state = State::Joined(session);
+                    // A successful join resets the join budget.
+                    self.scheduler.complete_join();
                     Response::JoinSuccess
                 } else {
                     Response::NoUpdate
@@ -630,14 +671,21 @@ impl Mac {
         Ok(response)
     }
 
-    pub(crate) fn rx2_complete(&mut self) -> Response {
+    pub(crate) fn rx2_complete(&mut self, now_ms: Option<u64>) -> Response {
         match &mut self.state {
             State::Joined(session) => session.rx2_complete(
                 &mut self.configuration,
                 &mut self.region,
                 self.modulation_support,
             ),
-            State::Otaa(otaa) => otaa.rx2_complete(),
+            State::Otaa(otaa) => {
+                let response = otaa.rx2_complete();
+                // A failed join attempt starts the retransmission interval.
+                if matches!(response, Response::NoJoinAccept) {
+                    self.scheduler.record_join_failure(now_ms);
+                }
+                response
+            }
             State::Unjoined => Response::NoUpdate,
         }
     }
