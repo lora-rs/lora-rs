@@ -330,6 +330,17 @@ pub(crate) enum BandDuty {
     TenPercent,
 }
 
+impl BandDuty {
+    /// The airtime the duty cycle allows per hour, in ms.
+    pub(crate) fn allowed_ms(self) -> u32 {
+        match self {
+            BandDuty::ZeroOnePercent => 3_600,
+            BandDuty::OnePercent => 36_000,
+            BandDuty::TenPercent => 360_000,
+        }
+    }
+}
+
 /// This datarate type is used internally for defining the modulation and payload limits per
 /// region.
 #[derive(Debug, Clone, Copy)]
