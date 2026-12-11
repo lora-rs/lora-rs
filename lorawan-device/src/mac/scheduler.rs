@@ -10,7 +10,7 @@
 /// Answers are sent right away, in priority order, as their own uplink. If
 /// one is still pending when the application sends data, it replaces the
 /// data.
-use crate::region::MAX_BANDS;
+use crate::region::{BandDuty, MAX_BANDS};
 use rand_core::RngCore;
 
 pub(crate) struct Scheduler {
@@ -142,6 +142,11 @@ impl BandLedger {
         self.last_ms = now_ms;
         self.last_slot = Self::slot_of(now_ms);
     }
+
+    /// The airtime counted in the ledger, in ms.
+    fn consumed_ms(&self) -> u32 {
+        self.slots.iter().map(|&s| s as u32 * TICK_MS).sum()
+    }
 }
 
 impl Scheduler {
@@ -231,6 +236,60 @@ impl Scheduler {
         let ticks = ((toa_ms.saturating_add(1) / TICK_MS).max(1).min(u16::MAX as u32)) as u16;
         let slot = BandLedger::slot_of(now) as usize;
         ledger.slots[slot] = ledger.slots[slot].saturating_add(ticks);
+    }
+
+    /// How long to wait (ms) before `toa_ms` more airtime fits the band at
+    /// `index` (`duty`). The ledger must be expired to `now` (see
+    /// [`Scheduler::expire_bands`]).
+    ///
+    /// `None` means it fits now, and `Some(u32::MAX)` means it never fits
+    /// because one frame's airtime alone exceeds the band's entire budget.
+    pub(crate) fn band_wait_ms(
+        &self,
+        index: usize,
+        duty: BandDuty,
+        toa_ms: u32,
+        now_ms: Option<u64>,
+    ) -> Option<u32> {
+        #[cfg(feature = "certification")]
+        if !self.duty_cycle_enforcement {
+            return None;
+        }
+        // Without a clock the application handles the duty cycle.
+        let now = now_ms?;
+        // No ledger yet: the band is free.
+        let ledger = self.bands[index].as_ref()?;
+        let budget = duty.allowed_ms();
+        let consumed = ledger.consumed_ms();
+        if consumed.saturating_add(toa_ms) <= budget {
+            return None;
+        }
+        // Walk the slots oldest-first until enough airtime has rolled out.
+        let needed = consumed.saturating_add(toa_ms) - budget;
+        let k_now = now / SLOT_MS;
+        let mut freed: u32 = 0;
+        for j in 0..LEDGER_SLOTS {
+            let step = k_now + 1 + j as u64;
+            freed =
+                freed.saturating_add(ledger.slots[step as usize % LEDGER_SLOTS] as u32 * TICK_MS);
+            if freed >= needed {
+                return Some(u32::try_from(step * SLOT_MS - now).unwrap_or(u32::MAX));
+            }
+        }
+        // The frame never fits, no wait helps. Shouldn't happen in normal
+        // operation.
+        Some(u32::MAX)
+    }
+
+    /// Expire every band ledger to `now`, dropping airtime that rolled out of
+    /// the hour.
+    pub(crate) fn expire_bands(&mut self, now_ms: Option<u64>) {
+        let Some(now) = now_ms else {
+            return;
+        };
+        for ledger in self.bands.iter_mut().flatten() {
+            ledger.expire(now);
+        }
     }
 
     /// Account the airtime of an attempted Join-Request, creating the ledger on first use.
@@ -466,5 +525,19 @@ mod test {
         scheduler.account_band(0, 100, Some(now));
         let ledger = scheduler.bands[0].as_ref().unwrap();
         assert_eq!(ledger.slots[BandLedger::slot_of(now) as usize], 50);
+    }
+
+    #[test]
+    fn band_budget_allows_airtime_within_the_window() {
+        let mut scheduler = Scheduler::new();
+        let budget = BandDuty::OnePercent.allowed_ms();
+        scheduler.account_band(0, 1_000, Some(0));
+        // 1_000 ms already spent, so up to the budget still fits now.
+        assert_eq!(scheduler.band_wait_ms(0, BandDuty::OnePercent, budget - 1_000, Some(0)), None);
+        // A frame past the whole budget never fits.
+        assert_eq!(
+            scheduler.band_wait_ms(0, BandDuty::OnePercent, budget + 1, Some(0)),
+            Some(u32::MAX)
+        );
     }
 }

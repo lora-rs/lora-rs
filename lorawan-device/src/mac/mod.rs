@@ -275,12 +275,20 @@ impl Mac {
         let (mut tx_config, tx_channel) =
             self.region.create_tx_config(rng, join_datarate, &Frame::Join);
         tx_config.adjust_power(self.board_eirp.max_power, self.board_eirp.antenna_gain);
+        // The wait is the greatest of the band budget, the join-phase
+        // budget (TS001 Table 56) and the retry interval.
         let toa_ms = frame_airtime_ms(&tx_config.rf.modulation, JOIN_REQUEST_LEN);
+        self.scheduler.expire_bands(now_ms);
         if let Some(remaining_ms) = self
-            .scheduler
-            .join_wait_ms(toa_ms, now_ms)
+            .region
+            .duty_cycle_band(tx_config.rf.frequency)
+            .and_then(|(index, band)| {
+                self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
+            })
+            .max(self.scheduler.join_wait_ms(toa_ms, now_ms))
             .max(self.scheduler.join_retry_wait_ms(rng, now_ms))
         {
+            debug!("join backoff: {} ms remaining (toa {} ms)", remaining_ms, toa_ms);
             self.region.restore_selection();
             return Err(Error::DutyCycleBackoff { remaining_ms });
         }
@@ -325,11 +333,15 @@ impl Mac {
     }
 
     /// Account an attempted Join-Request. The airtime is derived from the
-    /// frame length and the modulation properties in `tx_config`.
+    /// frame length and the modulation properties in `tx_config`, and is
+    /// charged to the join-phase budget and to the band of the chosen
+    /// channel.
     pub(crate) fn account_join(&mut self, tx_config: &radio::TxConfig, now_ms: Option<u64>) {
         let toa_ms = frame_airtime_ms(&tx_config.rf.modulation, JOIN_REQUEST_LEN);
-        trace!("accounting join airtime: {} ms", toa_ms);
         self.scheduler.account_join_budget(toa_ms, now_ms);
+        if let Some((index, _)) = self.region.duty_cycle_band(tx_config.rf.frequency) {
+            self.scheduler.account_band(index, toa_ms, now_ms);
+        }
     }
 
     /// Prepare the radio buffer for transmitting a data frame and provide the radio configuration
