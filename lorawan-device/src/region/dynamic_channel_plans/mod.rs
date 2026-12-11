@@ -240,6 +240,13 @@ impl<R: DynamicChannelRegion> RegionHandler for DynamicChannelPlan<R> {
         R::datarates().get(dr as usize).and_then(|dr| dr.as_ref())
     }
 
+    fn duty_cycle_band(&self, freq_hz: u32) -> Option<(usize, &DutyCycleBand)> {
+        R::duty_cycle_bands()
+            .iter()
+            .enumerate()
+            .find(|(_, band)| band.freq_range.contains(&freq_hz))
+    }
+
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,

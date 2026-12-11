@@ -165,6 +165,11 @@ pub(crate) trait ChannelRegion {
         out
     }
 
+    /// The region's duty-cycle bands. Empty when unrestricted.
+    fn duty_cycle_bands() -> &'static [DutyCycleBand] {
+        &[]
+    }
+
     fn get_max_payload_length(datarate: DR, repeater_compatible: bool, dwell_time: bool) -> u8 {
         let Some(Some(dr)) = Self::datarates().get(datarate as usize) else {
             return 0;
@@ -297,6 +302,32 @@ impl State {
             Self::US915(_) => Region::US915,
         }
     }
+}
+
+/// The greatest number of duty-cycle bands a region may define.
+pub(crate) const MAX_BANDS: usize = 7;
+
+/// A duty-cycled sub-band of the region (ETSI or other regulatory limits).
+/// A frequency is governed by the first band it falls into. Uncovered
+/// frequencies are unrestricted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DutyCycleBand {
+    /// The half-open frequency span `[start, end)` of the band.
+    pub(crate) freq_range: core::ops::Range<u32>,
+    /// The maximum average transmit duty cycle of the band.
+    pub(crate) regulation: BandDuty,
+}
+
+/// The maximum average transmit duty cycle, as set by a regulation.
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BandDuty {
+    /// 0.1 %
+    ZeroOnePercent,
+    /// 1 %
+    OnePercent,
+    /// 10 %
+    TenPercent,
 }
 
 /// This datarate type is used internally for defining the modulation and payload limits per
@@ -595,6 +626,10 @@ impl Configuration {
         mut_region_dispatch!(self, restore_selection)
     }
 
+    pub(crate) fn duty_cycle_band(&self, freq_hz: u32) -> Option<(usize, &DutyCycleBand)> {
+        region_dispatch!(self, duty_cycle_band, freq_hz)
+    }
+
     pub(crate) fn reset(&mut self) {
         mut_region_dispatch!(self, reset)
     }
@@ -801,6 +836,9 @@ pub(crate) trait RegionHandler {
 
     fn snapshot_selection(&mut self);
     fn restore_selection(&mut self);
+
+    /// The duty-cycle band covering `freq_hz`, with its index in the band table.
+    fn duty_cycle_band(&self, freq_hz: u32) -> Option<(usize, &DutyCycleBand)>;
 
     fn get_rx_datarate(&self, datarate: DR, rx1_dr_offset: u8, window: &Window) -> DR;
     fn get_rx2_frequency(&self) -> u32;
