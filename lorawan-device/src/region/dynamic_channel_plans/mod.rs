@@ -964,4 +964,22 @@ mod tests_ru864 {
         }
         assert_eq!(seen, [true; 7]);
     }
+
+    // RU864 leaves the gaps between sub-bands unrestricted.
+    #[test]
+    fn ru864_bands_cover_only_the_regulated_sub_bands() {
+        let config = Configuration::new(Region::RU864);
+        // 864-865 MHz carries the 0.1 % limit.
+        assert_eq!(
+            config.duty_cycle_band(864_500_000).map(|(_, band)| band.regulation),
+            Some(BandDuty::ZeroOnePercent)
+        );
+        // 866-868 MHz carries the 1 % limit.
+        assert_eq!(
+            config.duty_cycle_band(867_000_000).map(|(_, band)| band.regulation),
+            Some(BandDuty::OnePercent)
+        );
+        // 865-866 MHz is a gap with no global fallback.
+        assert!(config.duty_cycle_band(865_500_000).is_none());
+    }
 }
