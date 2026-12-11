@@ -216,6 +216,12 @@ impl Scheduler {
         self.multicast_setup.take()
     }
 
+    /// Enable or disable regional duty-cycle enforcement.
+    #[cfg(feature = "certification")]
+    pub(crate) fn set_duty_cycle_enforcement(&mut self, enabled: bool) {
+        self.duty_cycle_enforcement = enabled;
+    }
+
     /// Drop the pending package answers on a session reset.
     /// Join budget survives, it is device state, not session state.
     #[cfg(any(test, feature = "certification"))]
@@ -562,5 +568,21 @@ mod test {
             scheduler.band_wait_ms(0, BandDuty::OnePercent, budget + 1, Some(0)),
             Some(u32::MAX)
         );
+    }
+
+    #[cfg(feature = "certification")]
+    #[test]
+    fn band_airtime_does_not_accrue_while_deactivated() {
+        let mut scheduler = Scheduler::new();
+        let budget = BandDuty::OnePercent.allowed_ms();
+        // Deactivated: account_band is a no-op.
+        scheduler.set_duty_cycle_enforcement(false);
+        scheduler.account_band(0, budget, Some(0));
+        scheduler.set_duty_cycle_enforcement(true);
+        // Nothing accrued while deactivated, so the band is still fresh.
+        assert_eq!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 1_000, Some(0)), None);
+        // Activated: airtime accrues and a spent budget waits.
+        scheduler.account_band(0, budget, Some(0));
+        assert!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 1_000, Some(0)).is_some());
     }
 }

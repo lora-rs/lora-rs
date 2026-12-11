@@ -750,6 +750,7 @@ impl Mac {
             self.configuration = Configuration::default_for_region(&self.region);
             self.identity = None;
             self.certification = certification::Certification::new();
+            self.scheduler.set_duty_cycle_enforcement(true);
             #[cfg(feature = "multicast")]
             {
                 self.multicast = multicast::Multicast::new();
