@@ -391,6 +391,19 @@ impl Session {
             };
         }
 
+        self.finalize_frame(configuration, region, support)
+    }
+
+    /// Finalize the current frame without further retransmissions:
+    /// - reset the repetition counter
+    /// - advance the ADR bookkeeping
+    /// - produce the terminal response
+    pub(crate) fn finalize_frame(
+        &mut self,
+        configuration: &mut super::Configuration,
+        region: &mut region::Configuration,
+        support: ModulationSupport,
+    ) -> Response {
         self.retransmissions = 0;
         // ADRACKCnt counts uplink frames, not transmissions: it advances
         // once per completed frame.
@@ -997,6 +1010,28 @@ mod tests {
             RfConfig { frequency: 868_100_000, modulation: dr.modulation, max_payload_len: 255 };
         let mut dl: heapless::Vec<Downlink, 1> = heapless::Vec::new();
         mac.handle_rx::<256, 1>(&mut rx, &mut dl, 10, &rf_config, &())
+    }
+
+    #[test]
+    fn duty_cycle_wait_ms_reports_the_band_backoff() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        let dr = mac.region.get_datarate(5).unwrap();
+        let tx_config = crate::radio::TxConfig {
+            pw: 0,
+            rf: RfConfig {
+                frequency: 868_100_000,
+                modulation: dr.modulation,
+                max_payload_len: 255,
+            },
+        };
+        let budget = region::BandDuty::OnePercent.allowed_ms();
+        // Band M (868.0-868.6 MHz, 1% duty) starts fresh: the frame fits now.
+        assert_eq!(mac.duty_cycle_wait_ms(&tx_config, 100, Some(0)), None);
+        // Spend the whole band budget.
+        mac.account_uplink(&tx_config, budget, Some(0));
+        // A further frame no longer fits.
+        assert!(mac.duty_cycle_wait_ms(&tx_config, 100, Some(0)).is_some());
     }
 
     #[cfg(feature = "certification")]
