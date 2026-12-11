@@ -247,11 +247,30 @@ impl<R: DynamicChannelRegion> RegionHandler for DynamicChannelPlan<R> {
             .find(|(_, band)| band.freq_range.contains(&freq_hz))
     }
 
+    fn shortest_band_wait(
+        &self,
+        datarate: DR,
+        wait: &dyn Fn(usize, &DutyCycleBand) -> Option<u32>,
+    ) -> Option<u32> {
+        let eligible = self.eligible_data_channels(datarate);
+        self.channels
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| eligible & (1u128 << index) != 0)
+            .filter_map(|(_, channel)| channel.as_ref())
+            .filter_map(|channel| {
+                self.duty_cycle_band(channel.ul_frequency())
+                    .and_then(|(index, band)| wait(index, band))
+            })
+            .min()
+    }
+
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,
         datarate: DR,
         frame: &Frame,
+        band_free: BandFree<'_>,
     ) -> TxChannel {
         match frame {
             Frame::Join => {
@@ -278,6 +297,27 @@ impl<R: DynamicChannelRegion> RegionHandler for DynamicChannelPlan<R> {
                     // the power-on channel set.
                     self.enable_default_channels();
                     eligible = self.eligible_data_channels(datarate);
+                }
+                // Skip channels whose duty-cycle band is exhausted. Keep the
+                // original set if every channel is exhausted (the check then
+                // reports the wait).
+                if let Some(band_free) = band_free {
+                    let filtered =
+                        self.channels.iter().enumerate().fold(0u128, |mask, (index, channel)| {
+                            if eligible & (1u128 << index) != 0
+                                && channel.as_ref().is_some_and(|ch| {
+                                    self.duty_cycle_band(ch.ul_frequency())
+                                        .is_none_or(|(index, band)| band_free(index, band))
+                                })
+                            {
+                                mask | (1u128 << index)
+                            } else {
+                                mask
+                            }
+                        });
+                    if filtered != 0 {
+                        eligible = filtered;
+                    }
                 }
                 let index = self
                     .data_channel_selector
@@ -481,16 +521,18 @@ mod tests {
         let mut config = Configuration::new(Region::EU868);
         let mut rng = ZeroRng;
         config.snapshot_selection();
-        let advanced_join = config.select_tx_channel(&mut rng, DR::_5, &Frame::Join).frequency;
-        let advanced_data = config.select_tx_channel(&mut rng, DR::_5, &Frame::Data).frequency;
+        let advanced_join =
+            config.select_tx_channel(&mut rng, DR::_5, &Frame::Join, None).frequency;
+        let advanced_data =
+            config.select_tx_channel(&mut rng, DR::_5, &Frame::Data, None).frequency;
         // The refusal rolls the selection back to the snapshot.
         config.restore_selection();
         assert_eq!(
-            config.select_tx_channel(&mut rng, DR::_5, &Frame::Join).frequency,
+            config.select_tx_channel(&mut rng, DR::_5, &Frame::Join, None).frequency,
             advanced_join
         );
         assert_eq!(
-            config.select_tx_channel(&mut rng, DR::_5, &Frame::Data).frequency,
+            config.select_tx_channel(&mut rng, DR::_5, &Frame::Data, None).frequency,
             advanced_data
         );
     }
@@ -527,18 +569,18 @@ mod tests {
         );
 
         let mut rng = ZeroRng;
-        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data);
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, None);
         assert_eq!(tx.rf.frequency, 868_100_000);
-        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data);
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, None);
         assert_eq!(tx.rf.frequency, 868_300_000);
 
         // A NewChannelReq with frequency 0 disables the channel.
         assert_eq!(config.handle_new_channel(3, 0, None, ModulationSupport::LORA), (true, true));
 
         // Disabling a channel must not reset coverage of the remaining channels.
-        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data);
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, None);
         assert_eq!(tx.rf.frequency, 868_500_000, "disabling a channel must not reset coverage");
-        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data);
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, None);
         assert_eq!(tx.rf.frequency, 867_300_000);
     }
 
@@ -553,7 +595,7 @@ mod tests {
 
         let mut rng = ZeroRng;
         for freq in [868_100_000, 868_300_000, 868_500_000] {
-            let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data);
+            let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, None);
             assert_eq!(tx.rf.frequency, freq);
         }
 
@@ -562,7 +604,7 @@ mod tests {
 
         // Every remaining channel is already used, so the reduced set wraps
         // and starts a new cycle at channel 0.
-        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data);
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, None);
         assert_eq!(tx.rf.frequency, 868_100_000);
     }
 
@@ -583,7 +625,7 @@ mod tests {
         let mut rng = SeqRng(0);
         let mut seen = [false; 7];
         for packet in 0..7 {
-            let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data);
+            let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, None);
             let index = match tx.rf.frequency {
                 868_100_000 => 0,
                 868_300_000 => 1,
@@ -616,7 +658,7 @@ mod tests {
 
         // Force the first channel selection to channel 3.
         let mut rng = SeqRng(3);
-        let (tx, _) = config.create_tx_config(&mut rng, DR::_2, &Frame::Data);
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_2, &Frame::Data, None);
         assert_ne!(tx.rf.frequency, 867_100_000, "channel 3 only supports DR5");
     }
 
@@ -632,7 +674,7 @@ mod tests {
         config.channel_mask_set(mask);
 
         let mut rng = SeqRng(0);
-        let (tx, _) = config.create_tx_config(&mut rng, DR::_0, &Frame::Data);
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_0, &Frame::Data, None);
 
         // Selection fell back to the power-on channels instead of panicking.
         assert!(
@@ -839,6 +881,46 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn channels_in_an_exhausted_band_are_skipped() {
+        let mut config = Configuration::new(Region::EU868);
+        let dr = Some(DataRateRange::new_range(DR::_0, DR::_5));
+        // A channel in band K (863-865 MHz), away from the defaults in band M.
+        assert_eq!(
+            config.handle_new_channel(3, 864_500_000, dr, ModulationSupport::LORA),
+            (true, true)
+        );
+
+        // Band M (868.0-868.6 MHz) is exhausted.
+        fn band_free(_: usize, band: &DutyCycleBand) -> bool {
+            band.freq_range.start != 868_000_000
+        }
+        let mut rng = ZeroRng;
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, Some(&band_free));
+
+        // Selection skipped the exhausted band and landed on band K.
+        assert_eq!(tx.rf.frequency, 864_500_000);
+    }
+
+    #[test]
+    fn selection_keeps_the_original_set_when_all_bands_are_exhausted() {
+        let mut config = Configuration::new(Region::EU868);
+
+        // Every band is exhausted.
+        fn band_free(_: usize, _: &DutyCycleBand) -> bool {
+            false
+        }
+        let mut rng = ZeroRng;
+        let (tx, _) = config.create_tx_config(&mut rng, DR::_5, &Frame::Data, Some(&band_free));
+
+        // Selection fell back to the original set instead of failing.
+        assert!(
+            matches!(tx.rf.frequency, 868_100_000 | 868_300_000 | 868_500_000),
+            "unexpected channel {} Hz",
+            tx.rf.frequency
+        );
+    }
 }
 
 #[cfg(all(test, feature = "region-ru864"))]
@@ -854,7 +936,8 @@ mod tests_ru864 {
         let mut config = Configuration::new(Region::RU864);
         let (mut low, mut high) = (false, false);
         for _ in 0..200 {
-            let (tx, _) = config.create_tx_config(&mut rand::rngs::OsRng, DR::_0, &Frame::Join);
+            let (tx, _) =
+                config.create_tx_config(&mut rand::rngs::OsRng, DR::_0, &Frame::Join, None);
             match tx.rf.frequency {
                 868_900_000 => low = true,
                 869_100_000 => high = true,
@@ -874,7 +957,8 @@ mod tests_ru864 {
         expected.extend_from_slice(&cf_list);
         let mut seen = [false; 7];
         for _ in 0..500 {
-            let (tx, _) = config.create_tx_config(&mut rand::rngs::OsRng, DR::_5, &Frame::Data);
+            let (tx, _) =
+                config.create_tx_config(&mut rand::rngs::OsRng, DR::_5, &Frame::Data, None);
             let n = expected.iter().position(|&f| f == tx.rf.frequency);
             seen[n.unwrap_or_else(|| panic!("uplink on {} Hz", tx.rf.frequency))] = true;
         }

@@ -12,6 +12,7 @@ use crate::{
 use heapless::Vec;
 use lora_modulation::Modulation;
 use lorawan::maccommands::SerializableMacCommand;
+use lorawan::packet_length::phy::{MHDR_LEN, MIC_LEN};
 use lorawan::parser::DevAddr;
 use lorawan::types::DR;
 
@@ -273,7 +274,7 @@ impl Mac {
         // Refusal must not consume a channel-walk step.
         self.region.snapshot_selection();
         let (mut tx_config, tx_channel) =
-            self.region.create_tx_config(rng, join_datarate, &Frame::Join);
+            self.region.create_tx_config(rng, join_datarate, &Frame::Join, None);
         tx_config.adjust_power(self.board_eirp.max_power, self.board_eirp.antenna_gain);
         // The wait is the greatest of the band budget, the join-phase
         // budget (TS001 Table 56) and the retry interval.
@@ -351,9 +352,62 @@ impl Mac {
         rng: &mut RNG,
         buf: &mut RadioBuffer<N>,
         send_data: &SendData<'_>,
+        now_ms: Option<u64>,
     ) -> Result<(radio::TxConfig, RxWindows, FcntUp)> {
+        // Check whether device is joined and session isn't expired
+        match &self.state {
+            State::Unjoined | State::Otaa(_) => return Err(Error::NotJoined),
+            State::Joined(session) if session.fcnt_up_exhausted() => {
+                return Err(Error::SessionExpired);
+            }
+            State::Joined(_) => {}
+        }
         let max_mac_payload_len =
             self.region.get_max_payload_length(self.configuration.data_rate, false, false);
+        // The duty-cycle check runs before the frame is prepared: a refusal
+        // consumes no FCntUp or walk step.
+        self.region.snapshot_selection();
+
+        // A pending package answer replaces the application data, so
+        // estimate whichever frame is actually sent.
+        let frame_len = match self.scheduler.pending_package_answer_len() {
+            Some(len) => {
+                Self::estimated_frame_len(1, len, self.pending_mac_commands(), max_mac_payload_len)
+            }
+            None => Self::estimated_frame_len(
+                send_data.fport,
+                send_data.data.len(),
+                self.pending_mac_commands(),
+                max_mac_payload_len,
+            ),
+        };
+        // An oversized payload can never go out, so reject it here rather than
+        // let the duty-cycle walk report a backoff of up to u32::MAX. Skipped
+        // when a package answer replaces the payload.
+        if self.scheduler.pending_package_answer_len().is_none()
+            && frame_len > max_mac_payload_len as usize + MHDR_LEN + MIC_LEN
+        {
+            return Err(Error::PayloadTooLarge);
+        }
+        let toa_ms = self.data_airtime_ms(frame_len);
+        debug!("uplink airtime estimate: {} bytes -> {} ms", frame_len.min(255), toa_ms);
+        let (tx_config, rx_windows) = self.tx_config_and_windows(rng, toa_ms, now_ms);
+        let band = self.region.duty_cycle_band(tx_config.rf.frequency);
+        if let Some(wait_ms) = band.and_then(|(index, band)| {
+            self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
+        }) {
+            // The selection skips the bands the frame does not fit in, so
+            // none has room: the uplink can go out when the first one does.
+            let remaining_ms = self
+                .region
+                .shortest_band_wait(self.configuration.data_rate, &|index, band| {
+                    self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
+                })
+                .map_or(wait_ms, |shortest| shortest.min(wait_ms));
+            debug!("duty-cycle backoff: {} ms remaining (toa {} ms)", remaining_ms, toa_ms);
+            self.region.restore_selection();
+            return Err(Error::DutyCycleBackoff { remaining_ms });
+        }
         // A pending package answer is sent on this uplink, in the order of
         // priority, replacing the application uplink:
         // - certification on FPort 224
@@ -364,7 +418,6 @@ impl Mac {
                 let (fcnt, _) = self.prepare_frame::<N>(&answer, buf, max_mac_payload_len)?;
                 // The requested data is not sent.
                 self.payload_dropped = !send_data.data.is_empty();
-                let (tx_config, rx_windows) = self.tx_config_and_windows(rng);
                 Ok((tx_config, rx_windows, fcnt))
             }
             None => {
@@ -372,9 +425,49 @@ impl Mac {
                 let (fcnt, payload_dropped) =
                     self.prepare_frame::<N>(send_data, buf, max_mac_payload_len)?;
                 self.payload_dropped = payload_dropped;
-                let (tx_config, rx_windows) = self.tx_config_and_windows(rng);
                 Ok((tx_config, rx_windows, fcnt))
             }
+        }
+    }
+
+    /// The queued uplink MAC command bytes (empty when not joined).
+    fn pending_mac_commands(&self) -> &[u8] {
+        match &self.state {
+            State::Joined(session) => session.uplink.mac_commands(),
+            _ => &[],
+        }
+    }
+
+    /// The airtime (ms) of a `frame_len` byte frame at the configured data
+    /// rate, which is the rate of every data uplink in the regions that
+    /// have duty-cycle bands.
+    fn data_airtime_ms(&self, frame_len: usize) -> u32 {
+        let datarate = self
+            .region
+            .get_datarate(self.configuration.data_rate as u8)
+            .expect("the data rate is in the region's table");
+        frame_airtime_ms(&datarate.modulation, frame_len.min(255) as u8)
+    }
+
+    /// The number of bytes the prepared uplink frame occupies on air,
+    /// from the same payload plan the builder uses.
+    fn estimated_frame_len(
+        fport: u8,
+        data_len: usize,
+        mac_commands: &[u8],
+        max_mac_payload_len: u8,
+    ) -> usize {
+        let (keep_app_payload, mac_commands_len) =
+            session::uplink_payload_plan(fport != 0, mac_commands, max_mac_payload_len);
+        if keep_app_payload {
+            // MHDR + FHDR (incl. FOpts) + FPort + data + MIC.
+            13 + mac_commands.len() + data_len
+        } else if mac_commands_len == 0 {
+            // MHDR + FHDR + MIC: no payload at all.
+            12
+        } else {
+            // MHDR + FHDR + FPort(0) + FRMPayload + MIC.
+            13 + mac_commands_len
         }
     }
 
@@ -464,8 +557,11 @@ impl Mac {
     pub(crate) fn retransmit_config<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,
+        frame_len: usize,
+        now_ms: Option<u64>,
     ) -> (radio::TxConfig, RxWindows) {
-        self.tx_config_and_windows(rng)
+        let toa_ms = self.data_airtime_ms(frame_len);
+        self.tx_config_and_windows(rng, toa_ms, now_ms)
     }
 
     /// Channel selection, TX power, and RX windows for the next data
@@ -474,9 +570,19 @@ impl Mac {
     fn tx_config_and_windows<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,
+        toa_ms: u32,
+        now_ms: Option<u64>,
     ) -> (radio::TxConfig, RxWindows) {
-        let (mut tx_config, tx_channel) =
-            self.region.create_tx_config(rng, self.configuration.data_rate, &Frame::Data);
+        self.scheduler.expire_bands(now_ms);
+        let band_free = |index: usize, band: &region::DutyCycleBand| {
+            self.scheduler.band_available(index, band.regulation, toa_ms, now_ms)
+        };
+        let (mut tx_config, tx_channel) = self.region.create_tx_config(
+            rng,
+            self.configuration.data_rate,
+            &Frame::Data,
+            Some(&band_free),
+        );
         tx_config.adjust_power(
             self.configuration.tx_power.unwrap_or(self.board_eirp.max_power),
             self.board_eirp.antenna_gain,
@@ -527,7 +633,7 @@ impl Mac {
     ) -> Result<(radio::TxConfig, RxWindows, FcntUp)> {
         // No requested data: the pending package answer is sent instead.
         let empty = SendData { fport: 0, data: &[], confirmed: false };
-        self.send::<RNG, N>(rng, buf, &empty)
+        self.send::<RNG, N>(rng, buf, &empty, None)
     }
 
     pub(crate) fn get_rx_delay(&self, frame: &Frame, window: &Window) -> u32 {

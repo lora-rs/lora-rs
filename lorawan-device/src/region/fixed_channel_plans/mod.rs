@@ -210,11 +210,20 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         None
     }
 
+    fn shortest_band_wait(
+        &self,
+        _datarate: DR,
+        _wait: &dyn Fn(usize, &DutyCycleBand) -> Option<u32>,
+    ) -> Option<u32> {
+        None
+    }
+
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,
         datarate: DR,
         frame: &Frame,
+        _band_free: BandFree<'_>,
     ) -> TxChannel {
         let (dr, channel) = match frame {
             Frame::Join => {
@@ -366,9 +375,12 @@ mod tests {
         let mut config = Configuration::new(Region::US915);
         let mut rng = ZeroRng;
         config.snapshot_selection();
-        let advanced = config.select_tx_channel(&mut rng, DR::_0, &Frame::Join).frequency;
+        let advanced = config.select_tx_channel(&mut rng, DR::_0, &Frame::Join, None).frequency;
         // The refusal rolls the selection back to the snapshot.
         config.restore_selection();
-        assert_eq!(config.select_tx_channel(&mut rng, DR::_0, &Frame::Join).frequency, advanced);
+        assert_eq!(
+            config.select_tx_channel(&mut rng, DR::_0, &Frame::Join, None).frequency,
+            advanced
+        );
     }
 }
