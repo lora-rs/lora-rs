@@ -490,12 +490,14 @@ impl Session {
         // FOpts, keep the application payload. Otherwise send them in FPort 0
         // and truncate only at the current data rate's maximum payload.
         let mac_commands = self.uplink.mac_commands();
-        let mac_commands_len = mac_commands_prefix_len(mac_commands, max_frm_payload);
+        let (keep_app_payload, mac_commands_len) = uplink_payload_plan(
+            matches!(&app_payload, AppPayload::Data { .. }),
+            mac_commands,
+            max_mac_payload_len,
+        );
         self.app_payload_dropped = false;
         let (f_opts, payload) = match app_payload {
-            AppPayload::Data { f_port, data }
-                if keeps_app_payload(mac_commands.len(), max_frm_payload) =>
-            {
+            AppPayload::Data { f_port, data } if keep_app_payload => {
                 (mac_commands, Payload::Data { f_port, data })
             }
             AppPayload::Data { data, .. } => {
@@ -785,6 +787,28 @@ fn mac_commands_prefix_len(data: &[u8], max_len: usize) -> usize {
         len += command_len;
     }
     len
+}
+
+/// The payload plan of a prepared uplink.
+///
+/// The application payload is kept only while the queued MAC answers fit
+/// in FOpts and in the data rate's payload limit.
+/// Otherwise they replace it on FPort 0, truncated to that limit.
+///
+/// Returns whether the application payload is kept and the FRMPayload
+/// length when it is not.
+fn uplink_payload_plan(
+    app_payload_is_data: bool,
+    mac_commands: &[u8],
+    max_mac_payload_len: u8,
+) -> (bool, usize) {
+    let max_frm_payload =
+        max_mac_payload_len.saturating_sub(FHDR_MIN_LEN as u8 + FPORT_LEN as u8) as usize;
+    if app_payload_is_data && keeps_app_payload(mac_commands.len(), max_frm_payload) {
+        (true, 0)
+    } else {
+        (false, mac_commands_prefix_len(mac_commands, max_frm_payload))
+    }
 }
 
 /// Next lower region-supported data rate, if any.
