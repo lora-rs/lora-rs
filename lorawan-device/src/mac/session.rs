@@ -155,7 +155,7 @@ impl Session {
     }
 
     /// The FCntUp counter is full: no further uplink can be prepared.
-    fn fcnt_up_exhausted(&self) -> bool {
+    pub(crate) fn fcnt_up_exhausted(&self) -> bool {
         self.fcnt_up == 0xFFFF_FFFF
     }
 
@@ -797,7 +797,7 @@ fn mac_commands_prefix_len(data: &[u8], max_len: usize) -> usize {
 ///
 /// Returns whether the application payload is kept and the FRMPayload
 /// length when it is not.
-fn uplink_payload_plan(
+pub(crate) fn uplink_payload_plan(
     app_payload_is_data: bool,
     mac_commands: &[u8],
     max_mac_payload_len: u8,
@@ -1151,6 +1151,7 @@ mod tests {
             &mut SeqRng(0),
             &mut tx,
             &SendData { data: &[], fport: 1, confirmed: false },
+            None,
         )
         .unwrap();
         let fctrl = EncryptedDataPayload::parse(tx.as_mut_for_read()).unwrap().fhdr().fctrl();
@@ -1211,6 +1212,7 @@ mod tests {
             &mut SeqRng(0),
             &mut tx,
             &SendData { data: &[0xAA], fport: 5, confirmed: false },
+            None,
         )
         .unwrap();
         let decrypted = DecryptedDataPayload::decrypt_in_place(
@@ -1248,6 +1250,7 @@ mod tests {
             &mut SeqRng(0),
             &mut tx,
             &SendData { data: &[0xAA], fport: 5, confirmed: false },
+            None,
         )
         .unwrap();
         let decrypted = DecryptedDataPayload::decrypt_in_place(
@@ -1272,6 +1275,7 @@ mod tests {
             &mut SeqRng(0),
             &mut tx,
             &SendData { data: &[0xAA], fport: 5, confirmed: false },
+            None,
         )
         .unwrap();
         let decrypted = DecryptedDataPayload::decrypt_in_place(
@@ -1549,6 +1553,7 @@ mod tests {
             &mut rng,
             &mut tx,
             &SendData { data: &[1, 2, 3], fport: 1, confirmed: false },
+            None,
         )
         .unwrap();
 
@@ -1690,9 +1695,11 @@ mod tests {
                 &mut rng,
                 &mut tx,
                 &SendData { data: &[1, 2, 3], fport: 1, confirmed: false },
+                None,
             )
             .unwrap();
-        let (second, second_windows) = mac.retransmit_config::<SeqRng>(&mut rng);
+        let (second, second_windows) =
+            mac.retransmit_config::<SeqRng>(&mut rng, tx.as_ref_for_read().len(), None);
 
         // Each attempt goes through the normal channel selection, so the
         // retransmission hops to another channel at the same data rate, and

@@ -318,6 +318,10 @@ pub(crate) struct DutyCycleBand {
     pub(crate) regulation: BandDuty,
 }
 
+/// The band-availability filter passed to channel selection: whether a
+/// transmission may use the band at a given index.
+pub(crate) type BandFree<'a> = Option<&'a (dyn Fn(usize, &DutyCycleBand) -> bool + 'a)>;
+
 /// The maximum average transmit duty cycle, as set by a regulation.
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -576,8 +580,9 @@ impl Configuration {
         rng: &mut RNG,
         datarate: DR,
         frame: &Frame,
+        band_free: BandFree<'_>,
     ) -> (TxConfig, TxChannel) {
-        let tx_channel = self.select_tx_channel(rng, datarate, frame);
+        let tx_channel = self.select_tx_channel(rng, datarate, frame, band_free);
         let tx_config = TxConfig {
             // We can do this safely, as default output power will be positive
             pw: self.check_tx_power(0).unwrap().unwrap() as i8,
@@ -625,8 +630,9 @@ impl Configuration {
         rng: &mut RNG,
         datarate: DR,
         frame: &Frame,
+        band_free: BandFree<'_>,
     ) -> TxChannel {
-        mut_region_dispatch!(self, select_tx_channel, rng, datarate, frame)
+        mut_region_dispatch!(self, select_tx_channel, rng, datarate, frame, band_free)
     }
 
     pub(crate) fn snapshot_selection(&mut self) {
@@ -639,6 +645,16 @@ impl Configuration {
 
     pub(crate) fn duty_cycle_band(&self, freq_hz: u32) -> Option<(usize, &DutyCycleBand)> {
         region_dispatch!(self, duty_cycle_band, freq_hz)
+    }
+
+    /// The shortest wait `wait` reports among the duty-cycle bands of the
+    /// channels usable at `datarate`.
+    pub(crate) fn shortest_band_wait(
+        &self,
+        datarate: DR,
+        wait: &dyn Fn(usize, &DutyCycleBand) -> Option<u32>,
+    ) -> Option<u32> {
+        region_dispatch!(self, shortest_band_wait, datarate, wait)
     }
 
     pub(crate) fn reset(&mut self) {
@@ -843,6 +859,7 @@ pub(crate) trait RegionHandler {
         rng: &mut RNG,
         datarate: DR,
         frame: &Frame,
+        band_free: BandFree<'_>,
     ) -> TxChannel;
 
     fn snapshot_selection(&mut self);
@@ -850,6 +867,12 @@ pub(crate) trait RegionHandler {
 
     /// The duty-cycle band covering `freq_hz`, with its index in the band table.
     fn duty_cycle_band(&self, freq_hz: u32) -> Option<(usize, &DutyCycleBand)>;
+
+    fn shortest_band_wait(
+        &self,
+        datarate: DR,
+        wait: &dyn Fn(usize, &DutyCycleBand) -> Option<u32>,
+    ) -> Option<u32>;
 
     fn get_rx_datarate(&self, datarate: DR, rx1_dr_offset: u8, window: &Window) -> DR;
     fn get_rx2_frequency(&self) -> u32;
@@ -1304,7 +1327,7 @@ mod tests {
         let mut rng = CyclingRng(0);
         let mut seen = [None; 5];
         for packet in 0..5 {
-            let (tx, _) = config.create_tx_config(&mut rng, DR::_0, &Frame::Data);
+            let (tx, _) = config.create_tx_config(&mut rng, DR::_0, &Frame::Data, None);
             assert!(
                 !seen.contains(&Some(tx.rf.frequency)),
                 "all enabled channels must be used before reuse (packet {packet})"

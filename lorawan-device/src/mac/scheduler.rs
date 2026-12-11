@@ -191,6 +191,19 @@ impl Scheduler {
         false
     }
 
+    /// The payload length of the pending package answer, if any.
+    pub(crate) fn pending_package_answer_len(&self) -> Option<usize> {
+        #[cfg(feature = "certification")]
+        if let Some(data) = &self.certification {
+            return Some(data.len());
+        }
+        #[cfg(feature = "multicast")]
+        if let Some(data) = &self.multicast_setup {
+            return Some(data.len());
+        }
+        None
+    }
+
     /// Take the staged certification answer, if any.
     #[cfg(feature = "certification")]
     pub(crate) fn take_due_certification(&mut self) -> Option<heapless::Vec<u8, 256>> {
@@ -279,6 +292,16 @@ impl Scheduler {
         // The frame never fits, no wait helps. Shouldn't happen in normal
         // operation.
         Some(u32::MAX)
+    }
+
+    pub(crate) fn band_available(
+        &self,
+        index: usize,
+        duty: BandDuty,
+        toa_ms: u32,
+        now_ms: Option<u64>,
+    ) -> bool {
+        self.band_wait_ms(index, duty, toa_ms, now_ms).is_none()
     }
 
     /// Expire every band ledger to `now`, dropping airtime that rolled out of
