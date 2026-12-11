@@ -206,6 +206,10 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         F::datarates().get(dr as usize).and_then(|dr| dr.as_ref())
     }
 
+    fn duty_cycle_band(&self, _freq_hz: u32) -> Option<(usize, &DutyCycleBand)> {
+        None
+    }
+
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,

@@ -10,6 +10,7 @@
 /// Answers are sent right away, in priority order, as their own uplink. If
 /// one is still pending when the application sends data, it replaces the
 /// data.
+use crate::region::MAX_BANDS;
 use rand_core::RngCore;
 
 pub(crate) struct Scheduler {
@@ -18,9 +19,15 @@ pub(crate) struct Scheduler {
     /// Staged certification answer.
     #[cfg(feature = "certification")]
     certification: Option<heapless::Vec<u8, 256>>,
+    /// Whether regional duty-cycle limits are enforced, toggled by the
+    /// RegionalDutyCycleCtrlReq certification command.
+    #[cfg(feature = "certification")]
+    pub(crate) duty_cycle_enforcement: bool,
     /// Staged multicast setup answers.
     #[cfg(feature = "multicast")]
     multicast_setup: Option<heapless::Vec<u8, 256>>,
+    /// The regional duty-cycle ledgers, one per band seen so far.
+    bands: [Option<BandLedger>; MAX_BANDS],
 }
 
 const HOUR_MS: u64 = 3_600_000;
@@ -30,6 +37,13 @@ const HOUR_MS: u64 = 3_600_000;
 const JOIN_PHASE_CAP_MS: u32 = 36_000;
 // Then 0.01 % per 24 h day.
 const JOIN_DAY_CAP_MS: u32 = 8_700;
+
+// The number of 120 s sub-windows in an hour.
+const LEDGER_SLOTS: usize = 30;
+// The width of one slot, in ms.
+const SLOT_MS: u64 = 120_000;
+// Airtime counting resolution in ms.
+pub(crate) const TICK_MS: u32 = 2;
 
 /// Join-cycle state (TS001 §7): airtime of the current Table 56 phase and
 /// the retransmission interval of a failed attempt.
@@ -95,14 +109,52 @@ impl JoinBudget {
         }
     }
 }
+/// The regional duty-cycle ledger of one band: 120 s sub-windows
+/// covering the last hour.
+#[derive(Debug, Clone, Copy)]
+struct BandLedger {
+    /// Clock last expired to.
+    last_ms: u64,
+    /// The slot the expiry walk starts from.
+    last_slot: u8,
+    /// Airtime per sub-window, in [`TICK_MS`] ticks.
+    slots: [u16; LEDGER_SLOTS],
+}
+
+impl BandLedger {
+    /// The slot containing `ms`.
+    fn slot_of(ms: u64) -> u8 {
+        (ms / SLOT_MS % LEDGER_SLOTS as u64) as u8
+    }
+
+    /// Zero the slots that rolled out of the hour since `last_ms`.
+    fn expire(&mut self, now_ms: u64) {
+        if now_ms.saturating_sub(self.last_ms) >= HOUR_MS {
+            self.slots.fill(0);
+        } else {
+            let target = Self::slot_of(now_ms);
+            let mut i = self.last_slot;
+            while i != target {
+                i = (i + 1) % LEDGER_SLOTS as u8;
+                self.slots[i as usize] = 0;
+            }
+        }
+        self.last_ms = now_ms;
+        self.last_slot = Self::slot_of(now_ms);
+    }
+}
+
 impl Scheduler {
     pub fn new() -> Self {
         Self {
             join: None,
             #[cfg(feature = "certification")]
             certification: None,
+            #[cfg(feature = "certification")]
+            duty_cycle_enforcement: true,
             #[cfg(feature = "multicast")]
             multicast_setup: None,
+            bands: [None; MAX_BANDS],
         }
     }
 
@@ -157,6 +209,28 @@ impl Scheduler {
         if let Some(join) = self.join.as_mut() {
             join.clear_retry();
         }
+    }
+
+    /// Account a transmission's airtime to the band ledger at `index`, expiring
+    /// it to `now` first.
+    pub(crate) fn account_band(&mut self, index: usize, toa_ms: u32, now_ms: Option<u64>) {
+        #[cfg(feature = "certification")]
+        if !self.duty_cycle_enforcement {
+            return;
+        }
+        // Without a clock the application handles the duty cycle.
+        let Some(now) = now_ms else {
+            return;
+        };
+        let ledger = self.bands[index].get_or_insert(BandLedger {
+            last_ms: now,
+            last_slot: BandLedger::slot_of(now),
+            slots: [0; LEDGER_SLOTS],
+        });
+        ledger.expire(now);
+        let ticks = ((toa_ms.saturating_add(1) / TICK_MS).max(1).min(u16::MAX as u32)) as u16;
+        let slot = BandLedger::slot_of(now) as usize;
+        ledger.slots[slot] = ledger.slots[slot].saturating_add(ticks);
     }
 
     /// Account the airtime of an attempted Join-Request, creating the ledger on first use.
@@ -239,7 +313,7 @@ impl Scheduler {
 
 #[cfg(test)]
 mod test {
-    use super::Scheduler;
+    use super::*;
     #[cfg(any(feature = "certification", feature = "multicast"))]
     use heapless::Vec;
     use rand_core::{Error as RandError, RngCore};
@@ -383,5 +457,14 @@ mod test {
             assert_eq!(scheduler.join_wait_ms(1_500, None), None);
             scheduler.account_join_budget(1_500, None);
         }
+    }
+
+    #[test]
+    fn account_band_charges_the_current_slot() {
+        let mut scheduler = Scheduler::new();
+        let now = 5 * SLOT_MS;
+        scheduler.account_band(0, 100, Some(now));
+        let ledger = scheduler.bands[0].as_ref().unwrap();
+        assert_eq!(ledger.slots[BandLedger::slot_of(now) as usize], 50);
     }
 }
