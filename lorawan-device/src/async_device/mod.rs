@@ -698,6 +698,18 @@ where
                         break response;
                     }
                 }
+                // Every retry reselects its channel, so each attempt is
+                // checked against its own band budget.
+                // A retry that no longer fits ends the cycle.
+                if let Some(remaining_ms) =
+                    self.mac.duty_cycle_wait_ms(&tx_config, toa_ms, self.timer.now_ms().await)
+                {
+                    debug!(
+                        "duty-cycle backoff: {} ms remaining, ending the retransmissions",
+                        remaining_ms
+                    );
+                    break self.mac.end_retransmissions();
+                }
             };
             // Keep track of an earlier response
             reported = match (reported, cycle) {
