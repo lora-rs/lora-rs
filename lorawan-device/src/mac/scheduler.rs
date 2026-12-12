@@ -129,7 +129,10 @@ impl BandLedger {
 
     /// Zero the slots that rolled out of the hour since `last_ms`.
     fn expire(&mut self, now_ms: u64) {
-        if now_ms.saturating_sub(self.last_ms) >= HOUR_MS {
+        // Count whole slots: the clock can return to the same slot index
+        // within the hour, and the walk below would then clear nothing.
+        let elapsed_slots = (now_ms / SLOT_MS).saturating_sub(self.last_ms / SLOT_MS);
+        if elapsed_slots >= LEDGER_SLOTS as u64 {
             self.slots.fill(0);
         } else {
             let target = Self::slot_of(now_ms);
@@ -601,7 +604,6 @@ mod test {
     /// Airtime leaves the ledger once it is an hour old, also when the
     /// update before that lands on its slot again.
     #[test]
-    #[should_panic]
     fn airtime_expires_after_an_update_on_the_same_slot() {
         let mut scheduler = Scheduler::new();
         let budget = BandDuty::OnePercent.allowed_ms();
