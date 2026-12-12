@@ -1111,6 +1111,53 @@ mod tests {
         );
     }
 
+    /// The largest frame each LoRa datarate can build must fit the tightest
+    /// duty-cycle band budget, the 0.1 % band. If one did not, a frame within
+    /// the data-rate payload limit could still be refused as never fitting.
+    #[test]
+    fn every_capped_frame_fits_the_tightest_band_budget() {
+        let regions = [
+            #[cfg(feature = "region-eu868")]
+            Region::EU868,
+            #[cfg(feature = "region-eu433")]
+            Region::EU433,
+            #[cfg(feature = "region-in865")]
+            Region::IN865,
+            #[cfg(feature = "region-ru864")]
+            Region::RU864,
+            #[cfg(feature = "region-as923-1")]
+            Region::AS923_1,
+            #[cfg(feature = "region-as923-2")]
+            Region::AS923_2,
+            #[cfg(feature = "region-as923-3")]
+            Region::AS923_3,
+            #[cfg(feature = "region-as923-4")]
+            Region::AS923_4,
+        ];
+        let floor = BandDuty::ZeroOnePercent.allowed_ms();
+        for region in regions {
+            let config = Configuration::new(region);
+            for dr in 0..16u8 {
+                let Some(datarate) = config.get_datarate(dr) else {
+                    continue;
+                };
+                // FSK and LR-FHSS have no airtime model.
+                let Modulation::LoRa(_) = datarate.modulation else {
+                    continue;
+                };
+                // The largest frame the builder produces: MHDR + the data
+                // rate's payload limit + MIC.
+                let frame_len = (datarate.max_mac_payload_size as usize + 5).min(255) as u8;
+                let toa_ms = datarate.modulation.time_on_air_us(frame_len).div_ceil(1000) as u32;
+                assert!(
+                    toa_ms <= floor,
+                    "{region:?} DR{dr}: a {frame_len}-byte frame takes {toa_ms} ms, over the \
+                     {floor} ms band budget"
+                );
+            }
+        }
+    }
+
     #[test]
     #[cfg(feature = "region-as923-1")]
     fn test_rx1_dr_offset_as923() {

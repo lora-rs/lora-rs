@@ -1037,6 +1037,86 @@ mod tests {
         assert!(mac.duty_cycle_wait_ms(&tx_config, 100, Some(0)).is_some());
     }
 
+    /// The airtime estimate the band check runs against must match the frame
+    /// the builder produces.
+    #[test]
+    fn frame_len_estimate_matches_the_prepared_frame() {
+        use lorawan::maccommandcreator::LinkCheckReqCreator;
+        // (data length, queued LinkCheckReq count, FPort).
+        let cases: &[(usize, usize, u8)] = &[
+            (0, 0, 0),  // empty uplink: MHDR + FHDR + MIC
+            (3, 0, 1),  // small data frame
+            (50, 0, 1), // larger data frame
+            (0, 1, 0),  // FPort-0 command frame
+            (10, 1, 1), // data frame with a command in FOpts
+            (0, 0, 1),  // empty data frame: the FPort byte is still emitted
+            (5, 16, 1), // more MAC answers than FOpts: data is replaced
+        ];
+        for &(data_len, n_cmds, fport) in cases {
+            let mut mac = eu868_mac();
+            mac.set_session(session());
+            for _ in 0..n_cmds {
+                mac.get_session_mut().unwrap().uplink.add_mac_command(LinkCheckReqCreator::new());
+            }
+            let cmds = mac.pending_mac_commands().to_vec();
+            let data = vec![0xAAu8; data_len];
+            let send_data = SendData { data: &data, fport, confirmed: false };
+            let mut buf = RadioBuffer::<256>::new();
+            mac.prepare_frame(&send_data, &mut buf, 255).expect("frame prepares");
+            let est = Mac::estimated_frame_len(fport, data_len, &cmds, 255);
+            assert_eq!(
+                est,
+                buf.as_ref_for_read().len(),
+                "data_len={data_len} cmds={n_cmds} fport={fport}"
+            );
+        }
+    }
+
+    /// An oversized payload is rejected before the band walk can report a
+    /// backoff instead.
+    #[test]
+    fn an_oversized_uplink_is_rejected_before_the_duty_cycle_walk() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        // Spend the whole band, so the walk would back off.
+        let band_idx = mac.region.duty_cycle_band(868_100_000).unwrap().0;
+        mac.scheduler.account_band(band_idx, region::BandDuty::OnePercent.allowed_ms(), Some(0));
+        // An app payload past the data rate's limit.
+        let data = [0u8; 100];
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        let err = mac
+            .send::<_, 256>(
+                &mut SeqRng(0),
+                &mut buf,
+                &SendData { data: &data, fport: 1, confirmed: false },
+                Some(1_000),
+            )
+            .unwrap_err();
+        assert!(matches!(err, crate::mac::Error::PayloadTooLarge));
+    }
+
+    /// The session state is reported before the band walk can back off.
+    #[test]
+    fn send_reports_the_session_state_before_the_band_wait() {
+        let mut mac = eu868_mac();
+        // Spend the whole band, so a wait is due.
+        let band_idx = mac.region.duty_cycle_band(868_100_000).unwrap().0;
+        mac.scheduler.account_band(band_idx, region::BandDuty::OnePercent.allowed_ms(), Some(0));
+        let send = SendData { data: &[0u8], fport: 1, confirmed: false };
+
+        // Unjoined.
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        let err = mac.send::<_, 256>(&mut SeqRng(0), &mut buf, &send, Some(1_000)).unwrap_err();
+        assert!(matches!(err, crate::mac::Error::NotJoined));
+
+        // Expired session.
+        mac.set_session(session());
+        mac.get_session_mut().unwrap().fcnt_up = u32::MAX;
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        let err = mac.send::<_, 256>(&mut SeqRng(0), &mut buf, &send, Some(1_000)).unwrap_err();
+        assert!(matches!(err, crate::mac::Error::SessionExpired));
+    }
+
     #[cfg(feature = "certification")]
     #[test]
     fn mac_reset_restores_network_parameters() {
