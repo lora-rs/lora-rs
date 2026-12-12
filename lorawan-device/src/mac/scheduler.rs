@@ -585,4 +585,16 @@ mod test {
         scheduler.account_band(0, budget, Some(0));
         assert!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 1_000, Some(0)).is_some());
     }
+
+    /// A frame wider than the whole budget never fits, not even once the
+    /// ledger has rolled empty.
+    #[test]
+    fn a_frame_larger_than_the_budget_never_fits() {
+        let mut scheduler = Scheduler::new();
+        // 0.1 %: 3_600 ms per hour, so a 4 s frame can never fit.
+        scheduler.account_band(0, 1_000, Some(0));
+        // An hour on, the charges have rolled out and the band is empty.
+        scheduler.expire_bands(Some(HOUR));
+        assert!(!scheduler.band_available(0, BandDuty::ZeroOnePercent, 4_000, Some(HOUR)));
+    }
 }
