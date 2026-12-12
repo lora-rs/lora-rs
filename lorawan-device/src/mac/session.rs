@@ -1149,6 +1149,36 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "certification", feature = "region-us915"))]
+    #[test]
+    fn an_oversized_package_answer_is_dropped() {
+        use crate::nvm::PersistentIdentity;
+        let mut mac = Mac::new(
+            region::Configuration::new(region::Region::US915),
+            14,
+            0,
+            ModulationSupport::LORA,
+        );
+        mac.set_identity(PersistentIdentity::default());
+        mac.set_session(session());
+        // DutVersionsAns is 13 bytes; US915 DR0 leaves 11 for the FRMPayload.
+        let mut answer = heapless::Vec::<u8, 256>::new();
+        for i in 0..13u8 {
+            answer.push(i).unwrap();
+        }
+        mac.scheduler.stage_certification(answer);
+
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        mac.send::<_, 256>(
+            &mut SeqRng(0),
+            &mut buf,
+            &SendData { data: &[0xAA; 3], fport: 1, confirmed: false },
+            Some(0),
+        )
+        .expect("the app frame must go out, not the answer's error");
+        assert!(!mac.has_pending_package_answer(), "the oversized answer must be dropped");
+    }
+
     #[cfg(feature = "certification")]
     #[test]
     fn dut_fport224_disable_closes_the_port_for_good() {
