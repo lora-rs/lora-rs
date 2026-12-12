@@ -384,6 +384,20 @@ impl Mac {
         // consumes no FCntUp or walk step.
         self.region.snapshot_selection();
 
+        // An answer over the data-rate limit is dropped before the airtime
+        // estimate, so the app's own frame goes out and the band check below
+        // never runs against the dropped answer.
+        while let Some(len) = self.scheduler.pending_package_answer_len() {
+            let answer_frame_len =
+                Self::estimated_frame_len(1, len, self.pending_mac_commands(), max_mac_payload_len);
+            if answer_frame_len > max_mac_payload_len as usize + MHDR_LEN + MIC_LEN {
+                warn!("dropping a package answer over the data-rate payload limit");
+                self.take_pending_package_uplink();
+            } else {
+                break;
+            }
+        }
+
         // A pending package answer replaces the application data, so
         // estimate whichever frame is actually sent.
         let frame_len = match self.scheduler.pending_package_answer_len() {
