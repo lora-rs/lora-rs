@@ -597,4 +597,25 @@ mod test {
         scheduler.expire_bands(Some(HOUR));
         assert!(!scheduler.band_available(0, BandDuty::ZeroOnePercent, 4_000, Some(HOUR)));
     }
+
+    /// Airtime leaves the ledger once it is an hour old, also when the
+    /// update before that lands on its slot again.
+    #[test]
+    #[should_panic]
+    fn airtime_expires_after_an_update_on_the_same_slot() {
+        let mut scheduler = Scheduler::new();
+        let budget = BandDuty::OnePercent.allowed_ms();
+        // The whole budget is spent at the end of a slot.
+        let spent_at = SLOT_MS - 1_000;
+        scheduler.account_band(0, budget, Some(spent_at));
+        // Just under an hour on, the clock is on the same slot again.
+        let same_slot = LEDGER_SLOTS as u64 * SLOT_MS;
+        assert!(same_slot - spent_at < HOUR_MS);
+        scheduler.expire_bands(Some(same_slot));
+        // One slot later the airtime is over an hour old.
+        let now = same_slot + SLOT_MS;
+        assert!(now - spent_at > HOUR_MS);
+        scheduler.expire_bands(Some(now));
+        assert_eq!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 1_000, Some(now)), None);
+    }
 }
