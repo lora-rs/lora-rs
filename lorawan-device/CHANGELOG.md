@@ -50,6 +50,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   the application
 - certification: clip an EchoIncPayloadAns to the current data rate's maximum payload, counting the MAC answers it carries in FOpts
 - Add `device.take_payload_dropped()` which signals the application to handle cases where pending MAC answers do not fit in FOpts, are sent automatically in FPort 0, and the application payload is dropped
+- Breaking: `send()` reports new error variants:
+  - `mac::Error::PayloadTooLarge` when the application payload exceeds the
+    current data rate's maximum. Previously an oversized frame was emitted or
+    panicked past the radio buffer
+  - `mac::Error::DataOnFPortZero` when the application sends data on FPort 0,
+    reserved for MAC commands
+  - `mac::Error::DutyCycleBackoff { remaining_ms }` when the band budget of
+    the frame's band is exhausted
+- Breaking: `join()` reports new error variants:
+  - `mac::Error::DevNonceExhausted` when the persisted DevNonce counter
+    reaches `u16::MAX`, so the identity can no longer join
+  - `mac::Error::DutyCycleBackoff { remaining_ms }` while join retransmission
+    backoff is due
 - Move to Rust edition 2024 (requires Rust 1.85+)
 - Add per-datarate receive-window timing to the async radio interface
 - Deprecate NewSKey in favor of more commonly used NwkSKey
@@ -67,8 +80,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Add `async_device::Timer::now_ms`: the monotonic milliseconds since the
   timer was created, or `None` when the timer keeps no clock
 - Add join retransmission backoff per TS001 §7 (Table 56).
-- Breaking: `join()` returns the new variant to signal application while
-  backoff is due: `Error::DutyCycleBackoff { remaining_ms }`
 - Breaking: `async_device::radio::PhyRxTx::tx` returns `Result<(), _>`. The
   `u32` was added to the RX window delays, and every radio returned 0; use
   `RxWindowTiming::offset_ms` to shift the windows
