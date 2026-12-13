@@ -87,6 +87,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   EU433/AS923/RU864 sub-bands): per-band airtime over a sliding 1-hour
   window. Channel selection skips exhausted bands. The budgets are only
   enforced when the timer provides a clock
+- Implement network-enforced duty-cycle support managed via `DutyCycleReq`
+- `async_device` waits out an owed duty-cycle silence for device-internal
+  transmissions (package answers, immediate acks) instead of leaving them
+  pending
 
 ## [v0.12.1]
 
