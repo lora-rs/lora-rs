@@ -11,8 +11,8 @@ use core::num::NonZeroU8;
 use heapless::Vec;
 use lorawan::creator::{DataFrame, Payload};
 use lorawan::maccommandcreator::{
-    DevStatusAnsCreator, DlChannelAnsCreator, LinkADRAnsCreator, NewChannelAnsCreator,
-    RXParamSetupAnsCreator, RXTimingSetupAnsCreator,
+    DevStatusAnsCreator, DlChannelAnsCreator, DutyCycleAnsCreator, LinkADRAnsCreator,
+    NewChannelAnsCreator, RXParamSetupAnsCreator, RXTimingSetupAnsCreator,
 };
 use lorawan::maccommands::DownlinkMacCommand;
 use lorawan::maccommands::{
@@ -172,7 +172,6 @@ impl Session {
         configuration: &mut super::Configuration,
         #[cfg(feature = "certification")] certification: &mut super::certification::Certification,
         #[cfg(feature = "multicast")] multicast: &mut super::multicast::Multicast,
-        #[cfg(any(feature = "certification", feature = "multicast"))]
         scheduler: &mut super::scheduler::Scheduler,
         rx: &mut RadioBuffer<N>,
         dl: &mut Vec<Downlink, D>,
@@ -265,6 +264,7 @@ impl Session {
                         snr,
                         handler,
                         support,
+                        scheduler,
                     );
                     if let FrmPayload::MacCommands(mac_cmds) = decrypted.frm_payload() {
                         self.handle_downlink_macs(
@@ -274,6 +274,7 @@ impl Session {
                             snr,
                             handler,
                             support,
+                            scheduler,
                         );
                     }
                 }
@@ -587,6 +588,7 @@ impl Session {
         dropped
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_downlink_macs(
         &mut self,
         configuration: &mut super::Configuration,
@@ -595,6 +597,7 @@ impl Session {
         snr: i8,
         handler: &impl DeviceHandler,
         support: ModulationSupport,
+        scheduler: &mut super::scheduler::Scheduler,
     ) {
         use DownlinkMacCommand::*;
         let mut channel_mask = region.channel_mask_get();
@@ -761,6 +764,10 @@ impl Session {
                 RXTimingSetupReq(payload) => {
                     configuration.rx1_delay = super::del_to_delay_ms(payload.delay());
                     self.uplink.add_mac_command(RXTimingSetupAnsCreator::new());
+                }
+                DutyCycleReq(payload) => {
+                    scheduler.set_max_duty_cycle(payload.max_duty_cycle_raw());
+                    self.uplink.add_mac_command(DutyCycleAnsCreator::new());
                 }
                 _ => (),
             }
@@ -1115,6 +1122,96 @@ mod tests {
         let mut buf: RadioBuffer<256> = RadioBuffer::new();
         let err = mac.send::<_, 256>(&mut SeqRng(0), &mut buf, &send, Some(1_000)).unwrap_err();
         assert!(matches!(err, crate::mac::Error::SessionExpired));
+    }
+
+    /// The network's DutyCycleReq is answered on the next uplink.
+    #[test]
+    fn duty_cycle_req_is_answered_on_the_next_uplink() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+
+        // CID: DutyCycleReq, MaxDutyCycle 3
+        let f_opts = [0x04, 3];
+        let response = handle_downlink_with_fopts(&mut mac, &f_opts);
+        assert!(matches!(response, Response::DownlinkReceived(0)));
+
+        // The next uplink carries the DutyCycleAns in the FHDR FOpts.
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        mac.send::<_, 256>(
+            &mut SeqRng(0),
+            &mut buf,
+            &SendData { data: &[], fport: 1, confirmed: false },
+            None,
+        )
+        .unwrap();
+        let fopts = EncryptedDataPayload::parse(buf.as_mut_for_read()).unwrap().fhdr().f_opts();
+        assert_eq!(fopts, [0x04]);
+    }
+
+    /// A completed uplink owes the silence the network's DutyCycleReq sets.
+    #[test]
+    fn send_is_refused_while_network_silence_is_due() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+
+        // The network set 1/2 duty cycle, so the silence is one ToA.
+        mac.scheduler.set_max_duty_cycle(1);
+        mac.scheduler.account_network(1_000, Some(0));
+
+        let mut tx: RadioBuffer<256> = RadioBuffer::new();
+        let err = mac
+            .send::<_, 256>(
+                &mut SeqRng(0),
+                &mut tx,
+                &SendData { data: &[], fport: 1, confirmed: false },
+                Some(0),
+            )
+            .unwrap_err();
+        assert!(matches!(err, crate::mac::Error::DutyCycleBackoff { remaining_ms: 1_000 }));
+        // The refusal consumed no FCntUp.
+        assert_eq!(mac.get_fcnt_up(), Some(0));
+
+        // Once the clock passes the silence the same uplink goes through.
+        let mut tx: RadioBuffer<256> = RadioBuffer::new();
+        mac.send::<_, 256>(
+            &mut SeqRng(0),
+            &mut tx,
+            &SendData { data: &[], fport: 1, confirmed: false },
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(mac.get_fcnt_up(), Some(1));
+    }
+
+    /// The refusal reports the greater of the network silence and the band wait.
+    #[test]
+    fn send_waits_out_the_greater_of_the_silence_and_the_band() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        // Spend the whole band, so its wait runs to the end of the hour.
+        let band_idx = mac.region.duty_cycle_band(868_100_000).unwrap().0;
+        mac.scheduler.account_band(band_idx, region::BandDuty::OnePercent.allowed_ms(), Some(0));
+        // A short silence on top of it.
+        mac.scheduler.set_max_duty_cycle(1);
+        mac.scheduler.account_network(1_000, Some(0));
+
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        let err = mac
+            .send::<_, 256>(
+                &mut SeqRng(0),
+                &mut buf,
+                &SendData { data: &[0u8], fport: 1, confirmed: false },
+                Some(0),
+            )
+            .unwrap_err();
+        // The band's hour-long wait outranks the brief silence.
+        assert!(
+            matches!(
+                err,
+                crate::mac::Error::DutyCycleBackoff { remaining_ms } if remaining_ms > 1_000
+            ),
+            "the band wait must outrank the silence, got {err:?}"
+        );
     }
 
     #[cfg(feature = "certification")]

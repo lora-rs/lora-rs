@@ -1,7 +1,7 @@
 /// Uplink scheduler.
 ///
-/// Keeps track of the TS001 §7 join airtime budget and the retransmission
-/// interval.
+/// Keeps track of the TS001 §7 join airtime budget, retransmission
+/// interval and network duty-cycle silence.
 ///
 /// Also acts as storage for the pending package answers:
 /// - certification (FPort 224)
@@ -26,8 +26,12 @@ pub(crate) struct Scheduler {
     /// Staged multicast setup answers.
     #[cfg(feature = "multicast")]
     multicast_setup: Option<heapless::Vec<u8, 256>>,
-    /// The regional duty-cycle ledgers, one per band seen so far.
+    /// Regional duty-cycle ledgers, one per band seen so far.
     bands: [Option<BandLedger>; MAX_BANDS],
+    /// Network-set max duty cycle (DutyCycleReq N, 0 = unlimited).
+    max_duty_cycle: u8,
+    /// Network duty-cycle silence due after the last uplink.
+    network_silence: NetworkSilence,
 }
 
 const HOUR_MS: u64 = 3_600_000;
@@ -44,6 +48,17 @@ const LEDGER_SLOTS: usize = 30;
 const SLOT_MS: u64 = 120_000;
 // Airtime counting resolution in ms.
 pub(crate) const TICK_MS: u32 = 2;
+
+/// Network duty-cycle silence (DutyCycleReq) due after an uplink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NetworkSilence {
+    /// No silence is due.
+    Idle,
+    /// Silence is due until this time (ms). A clock was available.
+    Until(u64),
+    /// Silence is due for this duration (ms). No clock was available.
+    Due(u32),
+}
 
 /// Join-cycle state (TS001 §7): airtime of the current Table 56 phase and
 /// the retransmission interval of a failed attempt.
@@ -163,6 +178,8 @@ impl Scheduler {
             #[cfg(feature = "multicast")]
             multicast_setup: None,
             bands: [None; MAX_BANDS],
+            max_duty_cycle: 0,
+            network_silence: NetworkSilence::Idle,
         }
     }
 
@@ -235,6 +252,68 @@ impl Scheduler {
         self.multicast_setup.take();
         if let Some(join) = self.join.as_mut() {
             join.clear_retry();
+        }
+    }
+
+    /// Record the network's max duty cycle (DutyCycleReq N, 0 = unlimited).
+    /// Only clearing the limit clears the silence due.
+    pub(crate) fn set_max_duty_cycle(&mut self, n: u8) {
+        if n == 0 {
+            self.network_silence = NetworkSilence::Idle;
+        }
+        self.max_duty_cycle = n;
+    }
+
+    /// Account a completed uplink's airtime to the network's duty cycle: the
+    /// silence due is `ToA * (2^N - 1)`.
+    pub(crate) fn account_network(&mut self, toa_ms: u32, now_ms: Option<u64>) {
+        if self.max_duty_cycle == 0 {
+            return;
+        }
+        let silence = toa_ms as u64 * (2u64.pow(self.max_duty_cycle as u32) - 1);
+        // Each transmission adds to the silence still owed.
+        let owed = self.silence_remaining_ms(now_ms) as u64 + silence;
+        self.network_silence = match now_ms {
+            Some(now) => NetworkSilence::Until(now.saturating_add(owed)),
+            None => NetworkSilence::Due(owed.min(u32::MAX as u64) as u32),
+        };
+    }
+
+    /// Query the network silence still due (ms), without charging or
+    /// clearing it.
+    pub(crate) fn silence_remaining_ms(&self, now_ms: Option<u64>) -> u32 {
+        match self.network_silence {
+            NetworkSilence::Idle => 0,
+            NetworkSilence::Until(until) => {
+                now_ms.map_or(0, |now| until.saturating_sub(now)).min(u32::MAX as u64) as u32
+            }
+            NetworkSilence::Due(ms) => ms,
+        }
+    }
+
+    /// How long to wait (ms) until the network's duty cycle silence is over and
+    /// the next transmission may start. `None` means start now.
+    pub(crate) fn silence_wait_ms(&mut self, now_ms: Option<u64>) -> Option<u32> {
+        match self.network_silence {
+            NetworkSilence::Idle => None,
+            NetworkSilence::Until(until) => match now_ms {
+                Some(now) if now >= until => {
+                    self.network_silence = NetworkSilence::Idle;
+                    None
+                }
+                Some(now) => Some((until - now) as u32),
+                // `Until` is an absolute deadline, so a clockless query
+                // cannot tell how much remains. Drop it.
+                None => {
+                    self.network_silence = NetworkSilence::Idle;
+                    None
+                }
+            },
+            NetworkSilence::Due(ms) => {
+                // No clock: charge the wait to the caller and clear the debt.
+                self.network_silence = NetworkSilence::Idle;
+                Some(ms)
+            }
         }
     }
 
@@ -619,5 +698,84 @@ mod test {
         assert!(now - spent_at > HOUR_MS);
         scheduler.expire_bands(Some(now));
         assert_eq!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 1_000, Some(now)), None);
+    }
+
+    #[test]
+    fn network_silence_is_toa_times_two_n_minus_one() {
+        let mut scheduler = Scheduler::new();
+        // 1/4: silence = 3 * ToA
+        scheduler.set_max_duty_cycle(2);
+        scheduler.account_network(100, Some(0));
+        assert_eq!(scheduler.silence_wait_ms(Some(0)), Some(300));
+        assert_eq!(scheduler.silence_wait_ms(Some(300)), None);
+    }
+
+    #[test]
+    fn network_silence_accumulates() {
+        let mut scheduler = Scheduler::new();
+        // 1/2 duty cycle: each transmission owes one ToA of silence.
+        scheduler.set_max_duty_cycle(1);
+        scheduler.account_network(1_000, Some(0));
+        // A second transmission owes another.
+        scheduler.account_network(1_000, Some(0));
+        assert_eq!(scheduler.silence_remaining_ms(Some(0)), 2_000);
+    }
+
+    /// The next transmission owes only its own airtime: the debt cannot carry
+    /// over, because `send` refuses an uplink until the previous silence is
+    /// served.
+    #[test]
+    fn network_silence_does_not_carry_over() {
+        let mut scheduler = Scheduler::new();
+        // 1/2 duty cycle: each transmission owes one ToA of silence.
+        scheduler.set_max_duty_cycle(1);
+        scheduler.account_network(1_000, Some(0));
+        // The next transmission is only reachable once that silence is served.
+        assert_eq!(scheduler.silence_remaining_ms(Some(1_000)), 0);
+        scheduler.account_network(1_000, Some(1_000));
+        // A fresh transmission owes one ToA, not two.
+        assert_eq!(scheduler.silence_remaining_ms(Some(1_000)), 1_000);
+    }
+
+    #[test]
+    fn network_silence_without_a_clock_is_charged_on_query() {
+        let mut scheduler = Scheduler::new();
+        // 1/2: silence = ToA
+        scheduler.set_max_duty_cycle(1);
+        scheduler.account_network(500, None);
+        // The debt is handed to the caller and cleared.
+        assert_eq!(scheduler.silence_wait_ms(None), Some(500));
+        assert_eq!(scheduler.silence_wait_ms(None), None);
+    }
+
+    /// A deadline is absolute: with no clock to read it against the
+    /// remaining silence is unknown, so the query drops it.
+    #[test]
+    fn a_clockless_query_cannot_interpret_a_deadline() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_max_duty_cycle(1);
+        scheduler.account_network(1_000, Some(0));
+        assert_eq!(scheduler.silence_wait_ms(None), None);
+        // The debt is gone, so every later query agrees.
+        assert_eq!(scheduler.silence_remaining_ms(None), 0);
+    }
+
+    #[test]
+    fn clearing_the_network_limit_clears_the_silence_due() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_max_duty_cycle(1);
+        scheduler.account_network(500, Some(0));
+        scheduler.set_max_duty_cycle(0);
+        assert_eq!(scheduler.silence_wait_ms(Some(0)), None);
+        assert_eq!(scheduler.silence_remaining_ms(Some(0)), 0);
+    }
+
+    #[test]
+    fn raising_the_network_limit_keeps_the_silence_due() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_max_duty_cycle(1);
+        scheduler.account_network(500, Some(0));
+        scheduler.set_max_duty_cycle(2);
+        assert_eq!(scheduler.silence_wait_ms(Some(0)), Some(500));
     }
 }

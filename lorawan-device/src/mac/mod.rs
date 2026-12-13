@@ -202,8 +202,8 @@ pub enum Error {
     DevNonceExhausted,
     /// FCntUp counter has reached 0xFFFF_FFFF, no further uplinks can be prepared.
     SessionExpired,
-    /// A duty-cycle backoff is still pending. Wait `remaining_ms` before the
-    /// next transmission.
+    /// Duty-cycle silence, network or regional, is still due.
+    /// Wait `remaining_ms` before the next transmission.
     DutyCycleBackoff {
         remaining_ms: u32,
     },
@@ -280,12 +280,11 @@ impl Mac {
         // budget (TS001 Table 56) and the retry interval.
         let toa_ms = frame_airtime_ms(&tx_config.rf.modulation, JOIN_REQUEST_LEN);
         self.scheduler.expire_bands(now_ms);
-        if let Some(remaining_ms) = self
-            .region
-            .duty_cycle_band(tx_config.rf.frequency)
-            .and_then(|(index, band)| {
+        let band_wait =
+            self.region.duty_cycle_band(tx_config.rf.frequency).and_then(|(index, band)| {
                 self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
-            })
+            });
+        if let Some(remaining_ms) = band_wait
             .max(self.scheduler.join_wait_ms(toa_ms, now_ms))
             .max(self.scheduler.join_retry_wait_ms(rng, now_ms))
         {
@@ -321,13 +320,14 @@ impl Mac {
         self.state = State::Joined(session);
     }
 
-    /// Account a completed uplink transmission of `toa_ms` to its channel's band budget.
+    /// Account a completed uplink's airtime to the duty-cycle budgets.
     pub(crate) fn account_uplink(
         &mut self,
         tx_config: &radio::TxConfig,
         toa_ms: u32,
         now_ms: Option<u64>,
     ) {
+        self.scheduler.account_network(toa_ms, now_ms);
         if let Some((index, _)) = self.region.duty_cycle_band(tx_config.rf.frequency) {
             self.scheduler.account_band(index, toa_ms, now_ms);
         }
@@ -413,17 +413,22 @@ impl Mac {
         debug!("uplink airtime estimate: {} bytes -> {} ms", frame_len.min(255), toa_ms);
         let (tx_config, rx_windows) = self.tx_config_and_windows(rng, toa_ms, now_ms);
         let band = self.region.duty_cycle_band(tx_config.rf.frequency);
-        if let Some(wait_ms) = band.and_then(|(index, band)| {
-            self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
-        }) {
+        let mut band_wait = band.and_then(|(index, b)| {
+            self.scheduler.band_wait_ms(index, b.regulation, toa_ms, now_ms)
+        });
+        if let Some(wait_ms) = band_wait {
             // The selection skips the bands the frame does not fit in, so
             // none has room: the uplink can go out when the first one does.
-            let remaining_ms = self
-                .region
-                .shortest_band_wait(self.configuration.data_rate, &|index, band| {
-                    self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
-                })
-                .map_or(wait_ms, |shortest| shortest.min(wait_ms));
+            band_wait = Some(
+                self.region
+                    .shortest_band_wait(self.configuration.data_rate, &|index, b| {
+                        self.scheduler.band_wait_ms(index, b.regulation, toa_ms, now_ms)
+                    })
+                    .map_or(wait_ms, |shortest| shortest.min(wait_ms)),
+            );
+        }
+        // The wait is the greatest of the network silence and the band budget.
+        if let Some(remaining_ms) = self.scheduler.silence_wait_ms(now_ms).max(band_wait) {
             debug!("duty-cycle backoff: {} ms remaining (toa {} ms)", remaining_ms, toa_ms);
             self.region.restore_selection();
             return Err(Error::DutyCycleBackoff { remaining_ms });
@@ -709,7 +714,6 @@ impl Mac {
                 &mut self.certification,
                 #[cfg(feature = "multicast")]
                 &mut self.multicast,
-                #[cfg(any(feature = "certification", feature = "multicast"))]
                 &mut self.scheduler,
                 buf,
                 dl,
@@ -815,7 +819,6 @@ impl Mac {
                 &mut self.certification,
                 #[cfg(feature = "multicast")]
                 &mut self.multicast,
-                #[cfg(any(feature = "certification", feature = "multicast"))]
                 &mut self.scheduler,
                 buf,
                 dl,
