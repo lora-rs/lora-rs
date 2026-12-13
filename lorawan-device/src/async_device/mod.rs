@@ -718,6 +718,9 @@ where
                 (reported, mac::Response::NoUpdate) => reported,
                 (reported, _) => reported,
             };
+            // An answer over the data-rate limit can never go out, so the
+            // uplink is skipped rather than sent empty.
+            self.mac.drop_oversized_package_answer();
             // A staged package answer or immediate ACK is sent right away.
             if !(self.mac.has_pending_package_answer() || self.mac.has_pending_immediate_ack()) {
                 return Ok(reported.unwrap_or(mac::Response::NoUpdate));
@@ -1182,6 +1185,9 @@ where
                 Some(rx_config),
             )
             .await?;
+            // An answer over the data-rate limit can never go out, so the
+            // uplink is skipped rather than sent empty.
+            self.mac.drop_oversized_package_answer();
             // Handle pending ACKs or staged package answers as regular uplinks
             if self.mac.has_pending_immediate_ack() || self.mac.has_pending_package_answer() {
                 let empty = SendData { data: &[], fport: 0, confirmed: false };

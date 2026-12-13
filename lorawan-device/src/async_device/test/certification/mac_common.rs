@@ -87,6 +87,19 @@ async fn dut_versions_without_nvm_reports_lorawan_1_0_2() {
 }
 
 #[tokio::test]
+async fn dut_versions_over_the_datarate_limit_sends_nothing() {
+    let (radio, timer, device) = util::setup_with_session();
+    let mut net = Net::new(radio, timer, device).await;
+    // DutVersionsAns is 13 bytes; US915 DR0 fits 11, so it can never go out.
+    net.device().set_adr(false);
+    net.device().set_datarate(DR::_0).unwrap();
+
+    let r = net.exchange(&[1, 2, 3], 1, false, ExchangeAction::rx1(Pkt::cp_cmd("7f"))).await;
+    r.expect_rx_complete();
+    assert_eq!(r.uplinks().len(), 1, "an unsendable answer must not cost an empty uplink");
+}
+
+#[tokio::test]
 /// 2.5.1. DevStatusReq test
 /// Same scenario is used for all regions.
 async fn eu868_devstatusreq_test() {
