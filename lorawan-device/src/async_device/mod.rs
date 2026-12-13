@@ -104,8 +104,8 @@ where
 pub enum Error<R> {
     Radio(R),
     Mac(mac::Error),
-    /// A duty-cycle backoff is still pending. Wait `remaining_ms` before the
-    /// next transmission.
+    /// Duty-cycle silence, network or regional, is still due.
+    /// Wait `remaining_ms` before the next transmission.
     DutyCycleBackoff {
         remaining_ms: u32,
     },
