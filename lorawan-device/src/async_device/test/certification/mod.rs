@@ -5,7 +5,12 @@ use super::net;
 use super::nvm::{MockStore, dev_nonce};
 use super::util;
 use super::util::decrypt_uplink;
-use super::{Device, TestHandler, radio::TestRadio, timer::TestTimer};
+use super::{
+    Device, TestHandler,
+    radio::TestRadio,
+    timer::{TestTimer, TimerKind},
+};
+use crate::mac::frame_airtime_ms;
 use crate::region::DR;
 use crate::test_util::{get_crypto, get_dev_addr};
 use lorawan::keys::Crypto;
@@ -247,4 +252,41 @@ async fn tx_periodicity_change_overrides_the_uplink_period() {
     r.expect_rx_complete();
 
     assert_eq!(net.device().override_periodicity, Some(5));
+}
+
+#[tokio::test]
+async fn staged_answer_waits_out_the_silence() {
+    let (radio, timer, device) = util::setup_with_session();
+    let mut net = Net::new(radio, timer, device).await;
+
+    // The network sets 1/16 duty cycle (silence = 15 * ToA).
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0404"))).await;
+    r.expect_downlink_received();
+
+    // The next uplink transmits under the limit and incurs the silence. The
+    // certification answer staged in its RX1 window is sent right away as a
+    // regular uplink, once the device has waited out the silence.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("09"))).await;
+    r.expect_rx_complete();
+    assert_eq!(r.uplinks().len(), 2, "the answer is sent right away");
+    let mut uplink = r.uplink(1).clone();
+    let dl = decrypt_uplink(&mut uplink);
+    assert_eq!(dl.f_port(), Some(224), "the answer replaces the app data");
+
+    // The only Delay the device armed during the exchange is the wait for
+    // the uplink's full due silence.
+    let up0 = r.uplink(0);
+    let toa = frame_airtime_ms(&up0.tx_config().rf.modulation, up0.data().len().min(255) as u8);
+    let due = toa * 15;
+    let delays: Vec<u64> = net
+        .timer()
+        .timers()
+        .await
+        .into_iter()
+        .filter_map(|(kind, ms)| (kind == TimerKind::Delay).then_some(ms))
+        .collect();
+    assert_eq!(delays, vec![u64::from(due)], "unexpected waits: {delays:?}");
+
+    // The answer is a regular uplink: it incurs its own silence.
+    assert!(net.device().duty_cycle_silence_ms().await > 0);
 }
