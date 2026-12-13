@@ -384,19 +384,9 @@ impl Mac {
         // consumes no FCntUp or walk step.
         self.region.snapshot_selection();
 
-        // An answer over the data-rate limit is dropped before the airtime
-        // estimate, so the app's own frame goes out and the band check below
-        // never runs against the dropped answer.
-        while let Some(len) = self.scheduler.pending_package_answer_len() {
-            let answer_frame_len =
-                Self::estimated_frame_len(1, len, self.pending_mac_commands(), max_mac_payload_len);
-            if answer_frame_len > max_mac_payload_len as usize + MHDR_LEN + MIC_LEN {
-                warn!("dropping a package answer over the data-rate payload limit");
-                self.take_pending_package_uplink();
-            } else {
-                break;
-            }
-        }
+        // An oversized answer must not set the airtime, so it is dropped
+        // before the estimate and the band check below.
+        self.drop_oversized_package_answer();
 
         // A pending package answer replaces the application data, so
         // estimate whichever frame is actually sent.
@@ -513,6 +503,24 @@ impl Mac {
             return Some((self.multicast.remote_setup_port(), data));
         }
         None
+    }
+
+    /// Drop a staged package answer that is over the current data rate's
+    /// payload limit. A forced uplink that carried only this answer would
+    /// otherwise go out empty.
+    pub(crate) fn drop_oversized_package_answer(&mut self) {
+        let max_mac_payload_len =
+            self.region.get_max_payload_length(self.configuration.data_rate, false, false);
+        while let Some(len) = self.scheduler.pending_package_answer_len() {
+            let answer_frame_len =
+                Self::estimated_frame_len(1, len, self.pending_mac_commands(), max_mac_payload_len);
+            if answer_frame_len > max_mac_payload_len as usize + MHDR_LEN + MIC_LEN {
+                warn!("dropping a package answer over the data-rate payload limit");
+                self.take_pending_package_uplink();
+            } else {
+                break;
+            }
+        }
     }
 
     /// Check whether a package answer is pending
