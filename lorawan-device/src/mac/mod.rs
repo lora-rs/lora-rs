@@ -312,11 +312,12 @@ impl Mac {
 
     /// Join via ABP. This does not transmit a join request frame, but instead sets the session.
     pub(crate) fn join_abp(&mut self, nwkskey: NwkSKey, appskey: AppSKey, devaddr: DevAddr) {
-        self.state = State::Joined(Session::new(nwkskey, appskey, devaddr));
+        self.set_session(Session::new(nwkskey, appskey, devaddr));
     }
 
-    /// Join via ABP. This does not transmit a join request frame, but instead sets the session.
+    /// Install a session.
     pub(crate) fn set_session(&mut self, session: Session) {
+        self.scheduler.set_max_duty_cycle(0);
         self.state = State::Joined(session);
     }
 
@@ -731,7 +732,7 @@ impl Mac {
                     buf,
                     self.modulation_support,
                 ) {
-                    self.state = State::Joined(session);
+                    self.set_session(session);
                     // A successful join resets the join budget.
                     self.scheduler.complete_join();
                     Response::JoinSuccess

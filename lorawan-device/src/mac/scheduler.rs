@@ -253,6 +253,7 @@ impl Scheduler {
         if let Some(join) = self.join.as_mut() {
             join.clear_retry();
         }
+        self.set_max_duty_cycle(0);
     }
 
     /// Record the network's max duty cycle (DutyCycleReq N, 0 = unlimited).
@@ -708,6 +709,20 @@ mod test {
         scheduler.account_network(100, Some(0));
         assert_eq!(scheduler.silence_wait_ms(Some(0)), Some(300));
         assert_eq!(scheduler.silence_wait_ms(Some(300)), None);
+    }
+
+    #[test]
+    fn reset_forgets_the_network_duty_cycle() {
+        let mut scheduler = Scheduler::new();
+        scheduler.set_max_duty_cycle(1);
+        scheduler.account_network(1_000, Some(0));
+        assert_eq!(scheduler.silence_wait_ms(Some(0)), Some(1_000));
+
+        scheduler.reset();
+        assert_eq!(scheduler.silence_wait_ms(Some(0)), None);
+        // The limit itself is gone, so a new transmission owes nothing.
+        scheduler.account_network(1_000, Some(0));
+        assert_eq!(scheduler.silence_remaining_ms(Some(0)), 0);
     }
 
     #[test]
