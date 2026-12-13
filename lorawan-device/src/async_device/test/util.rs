@@ -66,10 +66,16 @@ pub fn session_with_region_and_battery(
 fn setup_internal<H: crate::DeviceHandler>(
     handler: H,
     session_data: Option<Session>,
+    clocked: bool,
 ) -> (RadioChannel, TimerChannel, Device<crate::nvm::NoNvm, rand_core::OsRng, H>) {
     let pending = Arc::new(AtomicUsize::new(0));
     let (radio_channel, mock_radio) = TestRadio::new(pending.clone());
     let (timer_channel, mock_timer) = TestTimer::new(pending);
+    let mock_timer = if clocked {
+        mock_timer
+    } else {
+        mock_timer.without_clock()
+    };
     let region = region::US915::default();
     let async_device = Device::new_with_session_and_handler(
         handler,
@@ -83,13 +89,13 @@ fn setup_internal<H: crate::DeviceHandler>(
 }
 
 pub fn setup_with_session() -> (RadioChannel, TimerChannel, Device) {
-    setup_internal((), Some(default_session()))
+    setup_internal((), Some(default_session()), true)
 }
 
 pub fn setup_with_session_and_handler<H: crate::DeviceHandler>(
     handler: H,
 ) -> (RadioChannel, TimerChannel, Device<crate::nvm::NoNvm, rand_core::OsRng, H>) {
-    setup_internal(handler, Some(default_session()))
+    setup_internal(handler, Some(default_session()), true)
 }
 
 /// Parses the uplink, checks the MIC, and decrypts it in place, allowing
@@ -124,9 +130,29 @@ pub fn assert_join_request(uplink: &Uplink) {
 
 /// A class C device (US915) whose first uplink has been acknowledged, so
 /// the RXC listen is active: the network has used FCntDown 0.
+/// A joined device whose timer reports no clock.
+fn setup_without_clock_with_session() -> (RadioChannel, TimerChannel, Device) {
+    setup_internal((), Some(default_session()), false)
+}
+
 #[cfg(feature = "class-c")]
 pub async fn setup_with_session_class_c() -> Net {
-    let (radio, timer, mut device) = setup_with_session();
+    setup_with_session_class_c_clocked(true).await
+}
+
+/// A class C device whose timer reports no clock.
+#[cfg(feature = "class-c")]
+pub async fn setup_with_session_class_c_without_clock() -> Net {
+    setup_with_session_class_c_clocked(false).await
+}
+
+#[cfg(feature = "class-c")]
+async fn setup_with_session_class_c_clocked(clocked: bool) -> Net {
+    let (radio, timer, mut device) = if clocked {
+        setup_with_session()
+    } else {
+        setup_without_clock_with_session()
+    };
     device.enable_class_c();
     let mut net = Net::new(radio, timer, device).await;
     let r = net.exchange(&[3, 2, 1], 3, false, ExchangeAction::rx1(Pkt::empty().ack())).await;
@@ -136,5 +162,5 @@ pub async fn setup_with_session_class_c() -> Net {
 }
 
 pub fn setup() -> (RadioChannel, TimerChannel, Device) {
-    setup_internal((), None)
+    setup_internal((), None, true)
 }

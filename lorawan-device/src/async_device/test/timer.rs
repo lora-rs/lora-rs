@@ -27,6 +27,8 @@ impl TestTimer {
         let (armed_count, armed_count_rx) = watch::channel(0);
         let kind = Arc::new(AtomicBool::new(true));
         let clock = Arc::new(AtomicU64::new(0));
+        let clocked = Arc::new(AtomicBool::new(true));
+        let durations = Arc::new(Mutex::new(Vec::new()));
         (
             TimerChannel {
                 tx: tx.clone(),
@@ -34,9 +36,16 @@ impl TestTimer {
                 pending,
                 kind: kind.clone(),
                 clock: clock.clone(),
+                durations: durations.clone(),
             },
-            Self { tx, armed_count, kind, clock },
+            Self { tx, armed_count, kind, clock, clocked, durations },
         )
+    }
+
+    /// Make `now_ms` report no clock, as a timer without one does.
+    pub fn without_clock(self) -> Self {
+        self.clocked.store(false, Ordering::SeqCst);
+        self
     }
 }
 
@@ -44,13 +53,18 @@ pub struct TestTimer {
     armed_count: watch::Sender<usize>,
     kind: Arc<AtomicBool>,
     tx: Arc<Mutex<HashMap<usize, mpsc::Sender<()>>>>,
+    /// The armed timers, by kind and duration (ms), in arming order.
+    durations: Arc<Mutex<Vec<(TimerKind, u64)>>>,
     /// The virtual monotonic clock (ms).
     clock: Arc<AtomicU64>,
+    /// Whether `now_ms` reports a clock, as a timer without one does not.
+    clocked: Arc<AtomicBool>,
 }
 
 impl TestTimer {
-    async fn create_channel_and_await(&self, kind: TimerKind) {
+    async fn create_channel_and_await(&self, kind: TimerKind, millis: u64) {
         self.kind.store(kind == TimerKind::Window, Ordering::SeqCst);
+        self.durations.lock().await.push((kind, millis));
         let (tx, mut rx) = mpsc::channel(1);
         {
             let mut tx_map = self.tx.lock().await;
@@ -67,15 +81,18 @@ impl TestTimer {
 impl Timer for TestTimer {
     fn reset(&mut self) {}
 
-    async fn at(&self, _millis: u64) {
-        self.create_channel_and_await(TimerKind::Window).await;
+    async fn at(&self, millis: u64) {
+        self.create_channel_and_await(TimerKind::Window, millis).await;
     }
 
-    async fn delay_ms(&self, _millis: u64) {
-        self.create_channel_and_await(TimerKind::Delay).await;
+    async fn delay_ms(&self, millis: u64) {
+        self.create_channel_and_await(TimerKind::Delay, millis).await;
     }
 
     async fn now_ms(&self) -> Option<u64> {
+        if !self.clocked.load(Ordering::SeqCst) {
+            return None;
+        }
         Some(self.clock.load(Ordering::SeqCst))
     }
 }
@@ -88,6 +105,8 @@ pub struct TimerChannel {
     tx: Arc<Mutex<HashMap<usize, mpsc::Sender<()>>>>,
     /// The virtual monotonic clock (ms).
     clock: Arc<AtomicU64>,
+    /// The armed timers, by kind and duration (ms), in arming order.
+    durations: Arc<Mutex<Vec<(TimerKind, u64)>>>,
 }
 
 impl TimerChannel {
@@ -109,8 +128,20 @@ impl TimerChannel {
         let mut tx_map = self.tx.lock().await;
         let armed_count = *self.armed_count.borrow();
         let tx = tx_map.remove(&armed_count).unwrap();
+        // The latest arm is the last one recorded. A fired Delay credits
+        // the clock with its duration, the way wall time would pass.
+        // Window fires are harness-scheduled and leave it alone.
+        let (kind, ms) = self.durations.lock().await[armed_count - 1];
+        if kind == TimerKind::Delay {
+            self.clock.fetch_add(ms, Ordering::SeqCst);
+        }
         tx.send(()).await.unwrap();
         armed_count
+    }
+
+    /// The armed timers, by kind and duration (ms), in arming order.
+    pub async fn timers(&self) -> Vec<(TimerKind, u64)> {
+        self.durations.lock().await.clone()
     }
 
     /// Wait until at least `count` timers have been armed; returns the

@@ -13,12 +13,15 @@
 //! * DlChannelReq (2.5.3)
 //! * RXParamSetupReq (2.5.4)
 //!
+//! * DutyCycleReq (2.5.9)
+//!
 //! TODO:
 //! * TXParamSetupReq (2.5.6)
 //! * LinkADRReq (2.5.8)
-//! * DutyCycleReq (2.5.9)
 use super::{decrypt_uplink, net, util};
 use crate::DeviceHandler;
+use crate::async_device::test::timer::{TimerChannel, TimerKind};
+use crate::mac::frame_airtime_ms;
 use crate::test_util::Uplink;
 use net::{ExchangeAction, Net, Pkt};
 use std::sync::atomic::Ordering;
@@ -26,6 +29,17 @@ use std::sync::atomic::Ordering;
 use lorawan::maccommands::parse_uplink_mac_commands;
 use lorawan::parser::FrmPayload;
 use lorawan::types::DR;
+
+/// The durations (ms) of every Delay-kind timer the device armed so far,
+/// in order.
+async fn armed_delays(timer: &TimerChannel) -> Vec<u64> {
+    timer
+        .timers()
+        .await
+        .into_iter()
+        .filter_map(|(kind, ms)| (kind == TimerKind::Delay).then_some(ms))
+        .collect()
+}
 
 /// Check an uplink is a certification answer (FPort 224) with `payload`.
 pub(super) fn assert_cp_answer(uplink: &Uplink, payload: &[u8]) {
@@ -313,4 +327,47 @@ async fn eu868_rxappcnt_test() {
     let session = net.device().mac.get_session().unwrap();
     assert_eq!(session.rx_app_cnt, 5);
     assert_eq!(session.fcnt_up, 8);
+}
+
+#[tokio::test]
+/// 2.5.9. DutyCycleReq test: a certification answer is a device-internal
+/// transmission, not an application uplink. When it is due while the
+/// silence is due, the device waits it out itself (arming a Delay timer,
+/// which credits the virtual clock) and transmits the answer once the
+/// deadline has passed. This is the live-test scenario: the tester sends
+/// the command inside the silence due by the uplink's own airtime.
+async fn eu868_dutycyclereq_certification_answer_waits_out_the_silence() {
+    let (radio, timer, device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    let mut net = Net::new(radio, timer, device).await;
+
+    // Step 1: set the limit (N=7).
+    let r = net.exchange(&[1, 2, 3], 1, false, ExchangeAction::rx1(Pkt::mac("0407"))).await;
+    r.expect_downlink_received();
+
+    // Step 2: the answer uplink (carrying the DutyCycleAns) incurs a silence
+    // of `toa * 127` ms. The certification command arrives in the same
+    // uplink's RX1, inside the due silence, so the device must wait out
+    // the remainder before transmitting the answer.
+    let r = net.exchange(&[0u8; 10], 1, false, ExchangeAction::rx1(Pkt::cp_cmd("08010203"))).await;
+    r.expect_rx_complete();
+    // The uplink plus the certification answer.
+    assert_eq!(r.uplinks().len(), 2);
+    assert_cp_answer(r.uplink(1), &[0x08, 0x02, 0x03, 0x04]);
+
+    // The only Delay timer armed during the exchange is the wait for the
+    // duty-cycle silence: the uplink's full due time, credited to the
+    // clock by the fire.
+    let up0 = r.uplink(0);
+    let toa = frame_airtime_ms(&up0.tx_config().rf.modulation, up0.data().len().min(255) as u8);
+    let due = toa * 127;
+    let delays = armed_delays(net.timer()).await;
+    assert_eq!(delays, vec![u64::from(due)], "unexpected waits: {delays:?}");
+
+    // The answer is a regular uplink: it incurs its own silence, and no
+    // virtual time has passed since it was transmitted (the answer's RX
+    // window fires are harness-scheduled).
+    let ans = r.uplink(1);
+    let ans_toa = frame_airtime_ms(&ans.tx_config().rf.modulation, ans.data().len().min(255) as u8);
+    assert_eq!(net.device().duty_cycle_silence_ms().await, ans_toa * 127);
 }

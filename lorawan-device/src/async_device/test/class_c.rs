@@ -165,3 +165,44 @@ async fn test_class_c_mac_command_in_rxc_is_discarded() {
         "a Class C downlink carrying a MAC command must be silently discarded",
     );
 }
+
+/// An immediate ack due while the duty-cycle silence is outstanding is
+/// sent right away, once the device has waited out the silence.
+#[tokio::test]
+async fn test_class_c_immediate_ack_waits_out_the_silence() {
+    let mut net = util::setup_with_session_class_c().await;
+
+    // The network sets 1/16 duty cycle (silence = 15 * ToA).
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0404"))).await;
+    r.expect_downlink_received();
+
+    // The next uplink transmits under the limit and incurs the silence. The
+    // confirmed downlink in its RXC gap is reported, and the immediate ack
+    // is sent right away once the silence has passed.
+    let action = ExchangeAction::none().rxc_after(0, class_c_downlink().confirmed());
+    let r = net.exchange(&[1, 2, 3], 3, false, action).await;
+    r.expect_rx_complete();
+    assert_eq!(r.uplinks().len(), 2, "the immediate ack is sent right away");
+    let mut uplink = r.uplink(1).clone();
+    let dl = util::decrypt_uplink(&mut uplink);
+    assert!(dl.fhdr().fctrl().ack(), "the ack is sent right away");
+}
+
+/// The same, on a timer with no clock: the silence is still waited out.
+#[cfg(feature = "class-c")]
+#[tokio::test]
+async fn test_class_c_immediate_ack_waits_out_the_silence_without_a_clock() {
+    let mut net = util::setup_with_session_class_c_without_clock().await;
+
+    // The network sets 1/16 duty cycle (silence = 15 * ToA).
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0404"))).await;
+    r.expect_downlink_received();
+
+    let action = ExchangeAction::none().rxc_after(0, class_c_downlink().confirmed());
+    let r = net.exchange(&[1, 2, 3], 3, false, action).await;
+    r.expect_rx_complete();
+    assert_eq!(r.uplinks().len(), 2, "the immediate ack is sent right away");
+    let mut uplink = r.uplink(1).clone();
+    let dl = util::decrypt_uplink(&mut uplink);
+    assert!(dl.fhdr().fctrl().ack(), "the ack is sent right away");
+}

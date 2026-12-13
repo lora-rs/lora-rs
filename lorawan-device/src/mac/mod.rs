@@ -321,6 +321,12 @@ impl Mac {
         self.state = State::Joined(session);
     }
 
+    /// Query the network duty-cycle silence still due (ms), without
+    /// charging or clearing it.
+    pub(crate) fn duty_cycle_silence_ms(&self, now_ms: Option<u64>) -> u32 {
+        self.scheduler.silence_remaining_ms(now_ms)
+    }
+
     /// Account a completed uplink's airtime to the duty-cycle budgets.
     pub(crate) fn account_uplink(
         &mut self,

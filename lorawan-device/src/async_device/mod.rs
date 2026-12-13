@@ -721,30 +721,44 @@ where
             // An answer over the data-rate limit can never go out, so the
             // uplink is skipped rather than sent empty.
             self.mac.drop_oversized_package_answer();
-            // A staged package answer or immediate ACK is sent right away.
+            // A staged package answer or immediate ACK is sent right away,
+            // waiting out any duty-cycle silence due in the meantime.
             if !(self.mac.has_pending_package_answer() || self.mac.has_pending_immediate_ack()) {
                 return Ok(reported.unwrap_or(mac::Response::NoUpdate));
             }
             let empty = SendData { data: &[], fport: 0, confirmed: false };
-            let (forced_tx, forced_rx, _fcnt_up) = match self.mac.send::<G, N>(
-                &mut self.rng,
-                &mut self.radio_buffer,
-                &empty,
-                self.timer.now_ms().await,
-            ) {
-                Ok(v) => v,
-                // The band budget cannot fit it yet: it stays pending and
-                // goes out on a later uplink, keeping the application's
-                // uplink result.
-                Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
-                    debug!(
-                        "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
-                        remaining_ms
-                    );
-                    return Ok(reported.unwrap_or(mac::Response::NoUpdate));
+            let (forced_tx, forced_rx, _fcnt_up) = loop {
+                // Read before `send`, which clears the debt (see
+                // `silence_wait_ms`).
+                let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
+                match self.mac.send::<G, N>(
+                    &mut self.rng,
+                    &mut self.radio_buffer,
+                    &empty,
+                    self.timer.now_ms().await,
+                ) {
+                    Ok(v) => break v,
+                    Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                        if silence_ms > 0 {
+                            // The network silence is due: wait it out and send
+                            // the internal frame right away as a regular uplink.
+                            if let Some(response) = self.retransmit_wait(remaining_ms).await? {
+                                return Ok(response);
+                            }
+                        } else {
+                            // The band budget cannot fit it yet: it stays pending and
+                            // goes out on a later uplink, keeping the application's
+                            // uplink result.
+                            debug!(
+                                "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
+                                remaining_ms
+                            );
+                            return Ok(reported.unwrap_or(mac::Response::NoUpdate));
+                        }
+                    }
+                    Err(mac::Error::SessionExpired) => return Ok(mac::Response::SessionExpired),
+                    Err(e) => return Err(e.into()),
                 }
-                Err(mac::Error::SessionExpired) => return Ok(mac::Response::SessionExpired),
-                Err(e) => return Err(e.into()),
             };
             self.retransmit_buffer.clear();
             self.retransmit_buffer.extend_from_slice(self.radio_buffer.as_ref_for_read()).unwrap();
@@ -757,6 +771,13 @@ where
     /// data. If no downlink data is available, `None` is returned.
     pub fn take_downlink(&mut self) -> Option<Downlink> {
         self.downlink.pop()
+    }
+
+    /// Query the network duty-cycle silence still due (ms), without
+    /// charging or clearing it.
+    #[cfg(test)]
+    pub(crate) async fn duty_cycle_silence_ms(&self) -> u32 {
+        self.mac.duty_cycle_silence_ms(self.timer.now_ms().await)
     }
 
     /// Return whether the last prepared uplink dropped non-empty application
@@ -1188,37 +1209,53 @@ where
             // An answer over the data-rate limit can never go out, so the
             // uplink is skipped rather than sent empty.
             self.mac.drop_oversized_package_answer();
-            // Handle pending ACKs or staged package answers as regular uplinks
+            // Handle pending ACKs or staged package answers as regular uplinks,
+            // waiting out any duty-cycle silence due in the meantime.
             if self.mac.has_pending_immediate_ack() || self.mac.has_pending_package_answer() {
                 let empty = SendData { data: &[], fport: 0, confirmed: false };
-                match self.mac.send::<G, N>(
-                    &mut self.rng,
-                    &mut self.radio_buffer,
-                    &empty,
-                    self.timer.now_ms().await,
-                ) {
-                    Ok((tx_config, rx_windows, _fcnt_up)) => {
-                        self.retransmit_buffer.clear();
-                        self.retransmit_buffer
-                            .extend_from_slice(self.radio_buffer.as_ref_for_read())
-                            .unwrap();
-                        // A downlink received in the ACK's own windows is queued for
-                        // [`take_downlink`](Self::take_downlink).
-                        let _ = self.run_uplink_cycle(tx_config, rx_windows).await?;
+                loop {
+                    // Read before `send`, which clears the debt (see
+                    // `silence_wait_ms`).
+                    let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
+                    match self.mac.send::<G, N>(
+                        &mut self.rng,
+                        &mut self.radio_buffer,
+                        &empty,
+                        self.timer.now_ms().await,
+                    ) {
+                        Ok((tx_config, rx_windows, _fcnt_up)) => {
+                            self.retransmit_buffer.clear();
+                            self.retransmit_buffer
+                                .extend_from_slice(self.radio_buffer.as_ref_for_read())
+                                .unwrap();
+                            // A downlink received in the ACK's own windows is
+                            // queued for [`take_downlink`](Self::take_downlink).
+                            let _ = self.run_uplink_cycle(tx_config, rx_windows).await?;
+                            break;
+                        }
+                        Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                            if silence_ms > 0 {
+                                // The network silence is due: wait it out and send
+                                // the ack right away.
+                                if let Some(response) = self.retransmit_wait(remaining_ms).await? {
+                                    return Ok(response.into());
+                                }
+                            } else {
+                                // The band budget cannot fit it yet: skip the forced
+                                // uplink and let the ACK or answer go out on a later
+                                // uplink, keeping the application's downlink response.
+                                debug!(
+                                    "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
+                                    remaining_ms
+                                );
+                                break;
+                            }
+                        }
+                        Err(mac::Error::SessionExpired) => {
+                            return Ok(ListenResponse::SessionExpired);
+                        }
+                        Err(e) => return Err(e.into()),
                     }
-                    // The band budget cannot fit it yet: skip the forced
-                    // uplink and let the ACK or answer go out on a later
-                    // uplink, keeping the application's downlink response.
-                    Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
-                        debug!(
-                            "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
-                            remaining_ms
-                        );
-                    }
-                    Err(mac::Error::SessionExpired) => {
-                        return Ok(ListenResponse::SessionExpired);
-                    }
-                    Err(e) => return Err(e.into()),
                 }
             }
             let Some(response) = response else {
