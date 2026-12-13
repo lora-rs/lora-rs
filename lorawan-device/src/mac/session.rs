@@ -1148,6 +1148,25 @@ mod tests {
         assert_eq!(fopts, [0x04]);
     }
 
+    /// A new session does not inherit the duty cycle of the one it replaces.
+    #[test]
+    fn set_session_forgets_the_network_duty_cycle() {
+        let mut mac = eu868_mac();
+        mac.scheduler.set_max_duty_cycle(1);
+        mac.scheduler.account_network(1_000, Some(0));
+
+        mac.set_session(session());
+
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        mac.send::<_, 256>(
+            &mut SeqRng(0),
+            &mut buf,
+            &SendData { data: &[1], fport: 1, confirmed: false },
+            Some(0),
+        )
+        .expect("the new session must not owe the previous one's silence");
+    }
+
     /// A completed uplink owes the silence the network's DutyCycleReq sets.
     #[test]
     fn send_is_refused_while_network_silence_is_due() {
