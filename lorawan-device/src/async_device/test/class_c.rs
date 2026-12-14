@@ -206,3 +206,82 @@ async fn test_class_c_immediate_ack_waits_out_the_silence_without_a_clock() {
     let dl = util::decrypt_uplink(&mut uplink);
     assert!(dl.fhdr().fctrl().ack(), "the ack is sent right away");
 }
+
+/// The frame type of an uplink, read from its plaintext MHDR.
+fn uplink_is_confirmed(uplink: &crate::test_util::Uplink) -> bool {
+    let Ok(lorawan::parser::PhyPayload::Data(data)) = lorawan::parser::parse(uplink.data()) else {
+        panic!("expected a data frame");
+    };
+    data.is_confirmed()
+}
+
+/// After joining with Class C enabled, the device's uplinks are confirmed
+/// even though the application asks for unconfirmed, and stay confirmed
+/// until the network sends its first downlink.
+#[tokio::test]
+async fn class_c_join_completion_confirms_uplinks_until_the_first_downlink() {
+    let (radio, timer, mut device) = util::setup();
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_joined();
+
+    // The application asks for unconfirmed, but the join completion
+    // overrides it. No downlink arrives, so the confirmed uplink is not
+    // acknowledged and the completion stays pending.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await;
+    r.expect_no_ack();
+    assert!(uplink_is_confirmed(r.uplink(0)), "the first uplink after the join must be confirmed");
+
+    // The network's ACK is its first downlink, and it ends the completion.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::empty().ack())).await;
+    r.expect_downlink_received();
+    assert!(
+        uplink_is_confirmed(r.uplink(0)),
+        "the completion stays confirmed until the downlink arrives"
+    );
+
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+    assert!(
+        !uplink_is_confirmed(r.uplink(0)),
+        "uplinks follow the application again after the first downlink"
+    );
+}
+
+/// A device that did not enable Class C follows the application's
+/// confirmation flag from its first uplink on.
+#[tokio::test]
+async fn class_a_join_leaves_uplinks_unconfirmed() {
+    let (radio, timer, device) = util::setup();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_joined();
+
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+    assert!(
+        !uplink_is_confirmed(r.uplink(0)),
+        "a Class A device sends what the application asks for"
+    );
+}
+
+/// Joining again re-arms the join completion, even without a downlink in
+/// between. A repeating JoinNonce is rejected, so the second join advances it.
+#[tokio::test]
+async fn class_c_rejoin_rearms_the_join_completion() {
+    let (radio, timer, mut device) = util::setup();
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_joined();
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept().join_nonce(2))).await;
+    r.expect_joined();
+
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await;
+    r.expect_no_ack();
+    assert!(uplink_is_confirmed(r.uplink(0)), "the rejoin completes with confirmed uplinks again");
+}
