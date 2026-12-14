@@ -206,3 +206,37 @@ async fn test_class_c_immediate_ack_waits_out_the_silence_without_a_clock() {
     let dl = util::decrypt_uplink(&mut uplink);
     assert!(dl.fhdr().fctrl().ack(), "the ack is sent right away");
 }
+
+/// The same, but the silence outlasts the class C deadline. L2 1.0.4 caps
+/// the answer at `CLASS_C_RESP_TIMEOUT`, and says the device SHALL act as
+/// if the ACK had been sent when a duty-cycle limitation stops it going out
+/// in time, rather than answer late.
+///
+/// This is TP_C_EU868_ED_MAC_104_BV_000, which sets the duty cycle to 7 and
+/// then sends a confirmed frame in RXC: "The ACK must never be sent."
+///
+/// A listen rather than an exchange, because the device is idle in RXC with
+/// the debt already owed rather than mid-uplink.
+#[tokio::test]
+#[should_panic(expected = "an answer past the class C deadline must be dropped")]
+async fn test_class_c_rxc_answer_is_dropped_when_the_deadline_would_pass() {
+    let mut net = util::setup_with_session_class_c().await;
+
+    // The network sets 1/128 duty cycle, so the answer to that command owes
+    // a silence of 127 * ToA, longer than the 8 s deadline.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0407"))).await;
+    r.expect_downlink_received();
+
+    let r = net.listen(vec![class_c_downlink().confirmed()]).await;
+    r.expect_downlink_received();
+
+    let answered =
+        r.uplinks().iter().any(|u| util::decrypt_uplink(&mut u.clone()).fhdr().fctrl().ack());
+    assert!(
+        !answered,
+        "an answer past the class C deadline must be dropped, not sent late; \
+         silence owed {}, uplinks sent {}",
+        net.device().duty_cycle_silence_ms().await,
+        r.uplinks().len()
+    );
+}
