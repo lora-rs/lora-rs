@@ -564,8 +564,8 @@ where
     ///
     /// Repeatedly calling join using OTAA will result in a new LoRaWAN session to be created.
     ///
-    /// Note that for a Class C enabled device, you must repeatedly send *confirmed* uplink until
-    /// LoRaWAN Network Server (LNS) confirmation after joining.
+    /// A Class C enabled device completes its join automatically: its uplinks
+    /// are sent confirmed until the network's first downlink arrives.
     pub async fn join(&mut self, join_mode: &JoinMode) -> Result<JoinResponse, Error<R::PhyError>> {
         match join_mode {
             JoinMode::OTAA { deveui, appeui, appkey } => {
@@ -593,6 +593,12 @@ where
                 if matches!(response, mac::Response::JoinSuccess) {
                     // The next join rejects an accept repeating this JoinNonce.
                     persist_identity(&mut self.store, &self.mac).await?;
+                    #[cfg(feature = "class-c")]
+                    if self.class_c() {
+                        // A Class C device completes its join with confirmed
+                        // uplinks until the network's first downlink.
+                        self.mac.arm_class_c_join_completion();
+                    }
                 }
                 Ok(response.into())
             }
