@@ -1152,6 +1152,29 @@ where
                         *periodicity_override = periodicity;
                         Ok(None)
                     }
+                    DeviceEvent::SwitchClass(class) => {
+                        #[cfg(feature = "class-c")]
+                        {
+                            match class {
+                                DeviceClass::A => {
+                                    *device_class = DeviceClass::A;
+                                    debug!("SwitchClassReq: Class C disabled");
+                                }
+                                DeviceClass::C => {
+                                    *device_class = DeviceClass::C;
+                                    debug!("SwitchClassReq: Class C enabled");
+                                }
+                                // Class B is not supported: keep the current class.
+                                DeviceClass::B => {}
+                            }
+                        }
+                        #[cfg(not(feature = "class-c"))]
+                        {
+                            let _ = class;
+                            debug!("SwitchClassReq ignored: no Class C support compiled in");
+                        }
+                        Ok(None)
+                    }
                     DeviceEvent::DisableFPort224 => {
                         // Event was already handled in MAC layer
                         // and translated into ResetDevice.

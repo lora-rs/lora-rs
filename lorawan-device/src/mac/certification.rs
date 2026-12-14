@@ -22,6 +22,8 @@ pub(crate) enum Response {
     DeviceTimeReq,
     TxFramesCtrlReq(Option<bool>),
     TxPeriodicityChange(Option<u16>),
+    /// SwitchClassReq: the device class the network asked for.
+    SwitchClass(lorawan::types::DeviceClass),
     /// The command prepared an uplink answer that must be transmitted.
     CertificationAnswerSent,
 }
@@ -71,6 +73,11 @@ impl Certification {
                 TxPeriodicityChangeReq(payload) => {
                     if let Ok(periodicity) = payload.periodicity() {
                         return Response::TxPeriodicityChange(periodicity);
+                    }
+                }
+                SwitchClassReq(payload) => {
+                    if let Ok(class) = payload.class() {
+                        return Response::SwitchClass(class);
                     }
                 }
                 // Responses with uplink

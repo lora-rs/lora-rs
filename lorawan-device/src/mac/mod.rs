@@ -1049,6 +1049,8 @@ pub(crate) enum DeviceEvent {
     /// DutFPort224DisableReq, seen by the session layer only; the MAC closes the port
     /// and reports it as `ResetDevice`.
     DisableFPort224,
+    /// SwitchClassReq: the device class the network asked for.
+    SwitchClass(lorawan::types::DeviceClass),
 }
 
 impl From<Response> for nb_device::Response {
