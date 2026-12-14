@@ -681,6 +681,20 @@ where
                     return Ok(ForcedUplink::Ready(tx_config, rx_windows));
                 }
                 Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                    if self.mac.has_pending_immediate_ack()
+                        && silence_ms > self.mac.class_c_answer_budget_ms()
+                    {
+                        // The owed silence outlasts the answer deadline,
+                        // so treat the downlink as acknowledged rather
+                        // than reply late.
+                        debug!(
+                            "dropping the class C ack: {} ms of silence against a {} ms budget",
+                            silence_ms,
+                            self.mac.class_c_answer_budget_ms()
+                        );
+                        self.mac.drop_pending_immediate_ack();
+                        return Ok(ForcedUplink::Deferred);
+                    }
                     if silence_ms > 0 {
                         // Wait out the owed silence, not the band.
                         if let Some(response) = self.retransmit_wait(silence_ms).await? {

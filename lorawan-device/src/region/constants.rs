@@ -10,6 +10,10 @@ pub(crate) const ADR_ACK_LIMIT: usize = 64;
 pub(crate) const ADR_ACK_DELAY: usize = 32;
 pub(crate) const RETRANSMIT_TIMEOUT_MIN_MS: u32 = 1000;
 pub(crate) const RETRANSMIT_TIMEOUT_MAX_MS: u32 = 3000;
+/// How long the network waits for an answer to a class C confirmed downlink.
+/// L2 1.0.4 defaults this to 8 s; RP002 may modify it, but not below a
+/// retransmission timeout plus the longest uplink on air.
+pub(crate) const CLASS_C_RESP_TIMEOUT: u32 = 8_000;
 
 // Although there are 16 possible slots, last one is not defined as Datarate
 pub(crate) const NUM_DATARATES: u8 = 15;
