@@ -1,6 +1,7 @@
 //! LoRaWAN 1.0.4 Class C certification testcases for EU868.
 //!
 use super::{net, util};
+use lorawan::types::DeviceClass;
 use net::{ExchangeAction, Net, Pkt};
 
 /// Based on TP_C_EU868_ED_MAC_104_BV_000 - Testing for downlinks of an
@@ -75,4 +76,72 @@ async fn eu868_class_c_cert_answers_in_rxc_are_sent_right_away() {
         let mut uplink = uplink.clone();
         assert_eq!(util::decrypt_uplink(&mut uplink).f_port(), Some(224));
     }
+}
+
+/// Step 81 of TP_C_EU868_ED_MAC_104_BV_000: a confirmed SwitchClassReq
+/// asking for Class A, received in RX1. The device must stop being Class C:
+/// the next uplink opens only the Class A receive windows.
+#[cfg(feature = "class-c")]
+#[tokio::test]
+#[should_panic(expected = "SwitchClassReq must disable Class C")]
+async fn eu868_switch_class_req_to_a_stops_class_c() {
+    let (radio, timer, mut device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net
+        .exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("0300").confirmed()))
+        .await;
+    r.expect_rx_complete();
+    assert_eq!(net.device().device_class(), DeviceClass::A, "SwitchClassReq must disable Class C");
+
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+    assert_eq!(r.windows(), 2, "no RXC window after the switch to Class A");
+}
+
+/// A SwitchClassReq asking for Class C enables Class C on a device that
+/// started in Class A.
+#[cfg(feature = "class-c")]
+#[tokio::test]
+#[should_panic(expected = "SwitchClassReq must enable Class C")]
+async fn eu868_switch_class_req_to_c_starts_class_c() {
+    let (radio, timer, device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    let mut net = Net::new(radio, timer, device).await;
+    assert_eq!(net.device().device_class(), DeviceClass::A, "a new device starts in Class A");
+
+    let r = net
+        .exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("0302").confirmed()))
+        .await;
+    r.expect_rx_complete();
+    assert_eq!(net.device().device_class(), DeviceClass::C, "SwitchClassReq must enable Class C");
+}
+
+/// Class B is not supported and an RFU class byte must change nothing: a
+/// device in Class C stays in Class C.
+#[cfg(feature = "class-c")]
+#[tokio::test]
+async fn eu868_switch_class_req_unsupported_keeps_the_current_class() {
+    let (radio, timer, mut device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net
+        .exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("0301").confirmed()))
+        .await;
+    r.expect_rx_complete();
+    assert_eq!(net.device().device_class(), DeviceClass::C, "Class B must keep the current class");
+
+    let r = net
+        .exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("0307").confirmed()))
+        .await;
+    r.expect_rx_complete();
+    assert_eq!(
+        net.device().device_class(),
+        DeviceClass::C,
+        "an RFU class must keep the current class"
+    );
 }
