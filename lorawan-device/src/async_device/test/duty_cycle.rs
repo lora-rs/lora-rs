@@ -60,10 +60,11 @@ async fn eu868_sf12_repetitions_wait_out_the_very_long_silence() {
 }
 
 /// A class C immediate ack is a forced uplink too. At SF12 the silence it
-/// owes is about 167 s, and the ack waits it out before it goes on air.
+/// owes is about 167 s, longer than the class C answer deadline, so the ack
+/// is dropped instead of being sent late.
 #[tokio::test]
 #[cfg(feature = "class-c")]
-async fn eu868_sf12_class_c_ack_waits_out_the_very_long_silence() {
+async fn eu868_sf12_class_c_ack_is_dropped_when_the_silence_outlasts_the_deadline() {
     let (radio, timer, mut device) =
         util::session_with_region(crate::region::EU868::new_eu868().into());
     // EU868 DR0 is SF12BW125, the slowest datarate.
@@ -78,13 +79,13 @@ async fn eu868_sf12_class_c_ack_waits_out_the_very_long_silence() {
     let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0407"))).await;
     r.expect_downlink_received();
 
-    // A confirmed downlink in RXC stages an immediate ack. The uplink that
-    // carried it owes the silence, so the ack waits it out before transmitting.
+    // A confirmed downlink in RXC stages an immediate ack. Answering it would
+    // require waiting out an SF12 silence longer than the class C answer
+    // deadline, so the ack is dropped rather than sent late.
     let action = ExchangeAction::none().rxc_after(0, Pkt::app(3, &[1, 2, 3]).confirmed());
     let r = net.exchange(&[1, 2, 3], 3, false, action).await;
     r.expect_rx_complete();
-    assert_eq!(r.uplinks().len(), 2, "the immediate ack is sent");
-    let mut ack = r.uplink(1).clone();
-    let dl = util::decrypt_uplink(&mut ack);
-    assert!(dl.fhdr().fctrl().ack(), "the ack is sent");
+    let answered =
+        r.uplinks().iter().any(|u| util::decrypt_uplink(&mut u.clone()).fhdr().fctrl().ack());
+    assert!(!answered, "the immediate ack must be dropped when the silence outlasts the deadline");
 }

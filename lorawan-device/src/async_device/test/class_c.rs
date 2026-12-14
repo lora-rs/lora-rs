@@ -217,16 +217,21 @@ async fn test_class_c_immediate_ack_waits_out_the_silence_without_a_clock() {
 ///
 /// A listen rather than an exchange, because the device is idle in RXC with
 /// the debt already owed rather than mid-uplink.
+#[cfg(feature = "certification")]
 #[tokio::test]
-#[should_panic(expected = "an answer past the class C deadline must be dropped")]
 async fn test_class_c_rxc_answer_is_dropped_when_the_deadline_would_pass() {
     let mut net = util::setup_with_session_class_c().await;
 
-    // The network sets 1/128 duty cycle, so the answer to that command owes
-    // a silence of 127 * ToA, longer than the 8 s deadline.
+    // Step 34: the network sets 1/128 duty cycle.
     let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0407"))).await;
     r.expect_downlink_received();
 
+    // Step 35: an EchoIncPayloadReq. Its answer is a regular uplink, which
+    // incurs the silence the network just asked for.
+    let r = net.exchange(&[], 2, false, ExchangeAction::rx1(Pkt::cp_cmd("08010203"))).await;
+    r.expect_rx_complete();
+
+    // Step 36: a confirmed frame in RXC, while that silence is still owed.
     let r = net.listen(vec![class_c_downlink().confirmed()]).await;
     r.expect_downlink_received();
 
