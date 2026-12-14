@@ -45,13 +45,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   With a store (`Device::restore`, `Device::restore_with_seed`) the device
   follows the LoRaWAN 1.0.4 join rules: a persisted monotonic DevNonce and a
   JoinNonce replay check. Without a store nothing changes
-- certification: persist the FPort 224 state in the identity and handle
-  `DutFPort224DisableReq`; `Device::disable_certification` closes the port from
-  the application
-- certification: clip an EchoIncPayloadAns to the current data rate's maximum payload, counting the MAC answers it carries in FOpts
-- Add `Device::device_class()`, reporting the device class as `lorawan::types::DeviceClass` (Class A, B, or C).
-  Defaults to Class A.
-- Add `device.take_payload_dropped()` which signals the application to handle cases where pending MAC answers do not fit in FOpts, are sent automatically in FPort 0, and the application payload is dropped
+- certification:
+  - `DutFPort224DisableReq` - persist the FPort 224 state in the identity
+  - Handle `SwitchClassReq`
+- Add `Device::device_class()`, reporting the device class as
+  `lorawan::types::DeviceClass` (Class A, B, or C). Defaults to Class A.
+- Add `device.take_payload_dropped()` which signals the application to handle
+  cases where pending MAC answers do not fit in FOpts, are sent automatically
+  in FPort 0, and the application payload is dropped
 - Breaking: `send()` reports new error variants:
   - `mac::Error::PayloadTooLarge` when the application payload exceeds the
     current data rate's maximum. Previously an oversized frame was emitted or
