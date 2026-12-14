@@ -62,6 +62,11 @@ pub struct Session {
     fcnt_down: Option<u32>,
     /// Uplinks since the last accepted downlink; used for ADRACKReq / ADR backoff.
     pub(crate) adr_ack_cnt: u32,
+    /// The Class C join completion is pending: prepared uplinks stay
+    /// confirmed until the network's first downlink.
+    #[cfg(feature = "class-c")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(crate) class_c_join_pending: bool,
     /// Transmissions already made at the current FCntUp. Set by `Mac::send`
     /// and consumed by `rx2_complete` to implement NbTrans retransmission.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -120,6 +125,8 @@ impl Session {
             fcnt_down: None,
             fcnt_up: 0,
             adr_ack_cnt: 0,
+            #[cfg(feature = "class-c")]
+            class_c_join_pending: false,
             retransmissions: 0,
             uplink: uplink::Uplink::default(),
 
@@ -246,6 +253,12 @@ impl Session {
                 self.fcnt_down = Some(fcnt);
                 // Any accepted downlink confirms connectivity for ADR.
                 self.adr_ack_cnt = 0;
+                #[cfg(feature = "class-c")]
+                {
+                    // The network's first downlink ends the Class C join
+                    // completion.
+                    self.class_c_join_pending = false;
+                }
                 // We can safely unwrap here because we already validated the MIC
                 let decrypted = DecryptedDataPayload::decrypt_in_place(
                     bytes,
@@ -504,6 +517,12 @@ impl Session {
         let adr_ack_req = adr && self.adr_ack_cnt >= ADR_ACK_LIMIT as u32;
 
         self.confirmed = data.confirmed;
+        #[cfg(feature = "class-c")]
+        if self.class_c_join_pending {
+            // The Class C join completion: confirmed uplinks until the
+            // network's first downlink.
+            self.confirmed = true;
+        }
         #[cfg(feature = "certification")]
         if let Some(v) = self.override_confirmed {
             self.confirmed = v;
