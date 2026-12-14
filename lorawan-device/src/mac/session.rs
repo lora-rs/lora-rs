@@ -349,6 +349,12 @@ impl Session {
                                         DeviceEvent::TxPeriodicityChange { periodicity },
                                     );
                                 }
+                                SwitchClass(class) => {
+                                    debug!("SwitchClassReq: class {}", class);
+                                    return Response::DeviceHandler(DeviceEvent::SwitchClass(
+                                        class,
+                                    ));
+                                }
                                 CertificationAnswerSent => {
                                     return Response::UplinkStaged;
                                 }

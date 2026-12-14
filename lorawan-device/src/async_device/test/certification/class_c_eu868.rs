@@ -83,7 +83,6 @@ async fn eu868_class_c_cert_answers_in_rxc_are_sent_right_away() {
 /// the next uplink opens only the Class A receive windows.
 #[cfg(feature = "class-c")]
 #[tokio::test]
-#[should_panic(expected = "SwitchClassReq must disable Class C")]
 async fn eu868_switch_class_req_to_a_stops_class_c() {
     let (radio, timer, mut device) =
         util::session_with_region(crate::region::EU868::new_eu868().into());
@@ -105,7 +104,6 @@ async fn eu868_switch_class_req_to_a_stops_class_c() {
 /// started in Class A.
 #[cfg(feature = "class-c")]
 #[tokio::test]
-#[should_panic(expected = "SwitchClassReq must enable Class C")]
 async fn eu868_switch_class_req_to_c_starts_class_c() {
     let (radio, timer, device) =
         util::session_with_region(crate::region::EU868::new_eu868().into());
