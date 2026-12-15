@@ -131,7 +131,7 @@ pub fn assert_join_request(uplink: &Uplink) {
 /// A class C device (US915) whose first uplink has been acknowledged, so
 /// the RXC listen is active: the network has used FCntDown 0.
 /// A joined device whose timer reports no clock.
-fn setup_without_clock_with_session() -> (RadioChannel, TimerChannel, Device) {
+pub fn setup_without_clock_with_session() -> (RadioChannel, TimerChannel, Device) {
     setup_internal((), Some(default_session()), false)
 }
 
