@@ -61,7 +61,6 @@ async fn deactivating_enforcement_lets_an_uplink_out_on_a_full_band() {
 /// when the band is full as well, the answer stays pending and `send`
 /// returns, as it does without a network duty cycle.
 #[tokio::test]
-#[should_panic(expected = "ms for the answer, the silence owed is")]
 async fn a_staged_answer_does_not_wait_out_a_full_band() {
     let (radio, timer, device) = util::session_with_region(EU868::new_eu868().into());
     let mut net = Net::new(radio, timer, device).await;

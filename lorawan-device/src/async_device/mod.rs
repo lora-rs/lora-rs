@@ -749,9 +749,9 @@ where
                     Ok(v) => break v,
                     Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
                         if silence_ms > 0 {
-                            // The network silence is due: wait it out and send
-                            // the internal frame right away as a regular uplink.
-                            if let Some(response) = self.retransmit_wait(remaining_ms).await? {
+                            // Wait out the owed silence, not the band.
+                            // A still-full band defers the frame.
+                            if let Some(response) = self.retransmit_wait(silence_ms).await? {
                                 return Ok(response);
                             }
                         } else {
