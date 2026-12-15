@@ -4,6 +4,7 @@ use lorawan_macros::CommandHandler;
 use crate::maccommands::SerializableMacCommand;
 
 use crate::maccommands::Error;
+use crate::types::DeviceClass;
 
 #[derive(Debug, PartialEq, CommandHandler)]
 #[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
@@ -117,15 +118,6 @@ pub trait UnimplementedCreator {
     fn len(&self) -> usize {
         unimplemented!()
     }
-}
-
-/// Device class requested by `SwitchClassReq`.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
-pub enum DeviceClass {
-    A,
-    B,
-    C,
 }
 
 impl RegionalDutyCycleCtrlReqPayload<'_> {
