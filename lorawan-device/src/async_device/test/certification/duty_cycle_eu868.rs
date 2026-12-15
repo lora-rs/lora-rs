@@ -108,7 +108,6 @@ async fn a_staged_answer_does_not_wait_out_a_full_band() {
 /// listen waits out the network silence, not a full band.
 #[cfg(feature = "class-c")]
 #[tokio::test]
-#[should_panic(expected = "ms for the ack, the silence owed is")]
 async fn a_class_c_ack_does_not_wait_out_a_full_band() {
     let (radio, timer, mut device) = util::session_with_region(EU868::new_eu868().into());
     device.enable_class_c();
