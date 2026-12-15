@@ -359,3 +359,14 @@ impl From<u8> for Redundancy {
         Redundancy(v)
     }
 }
+
+/// LoRaWAN device class.
+///
+/// A device is in Class A by default; Classes B and C are alternative modes.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
+pub enum DeviceClass {
+    A,
+    B,
+    C,
+}
