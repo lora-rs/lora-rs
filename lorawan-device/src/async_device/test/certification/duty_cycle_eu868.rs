@@ -1,6 +1,10 @@
 //! EU868 duty-cycle band budget testcases.
 
 use super::{decrypt_uplink, exhaust_the_default_band, net, util};
+use crate::async_device::radio::Timer;
+use crate::async_device::test::timer::TimerKind;
+use crate::mac::frame_airtime_ms;
+use crate::mac::scheduler::TICK_MS;
 use crate::region::EU868;
 use lorawan::parser::FrmPayload;
 use net::{ExchangeAction, Net, Pkt};
@@ -51,4 +55,52 @@ async fn deactivating_enforcement_lets_an_uplink_out_on_a_full_band() {
     let r = net.exchange(&[4, 5, 6], 3, false, ExchangeAction::none()).await;
     r.expect_rx_complete();
     assert!(!r.uplinks().is_empty(), "deactivated enforcement must not defer the uplink");
+}
+
+/// A staged answer waits out the network silence, but not the band budget:
+/// when the band is full as well, the answer stays pending and `send`
+/// returns, as it does without a network duty cycle.
+#[tokio::test]
+#[should_panic(expected = "ms for the answer, the silence owed is")]
+async fn a_staged_answer_does_not_wait_out_a_full_band() {
+    let (radio, timer, device) = util::session_with_region(EU868::new_eu868().into());
+    let mut net = Net::new(radio, timer, device).await;
+
+    // The network sets 1/2 duty cycle (silence = ToA).
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0401"))).await;
+    r.expect_downlink_received();
+
+    // An hour on the band is empty again. Fill it, leaving room for exactly
+    // the next application frame: MHDR + FHDR with the DutyCycleAns in
+    // FOpts + FPort + 3 bytes + MIC.
+    net.timer().advance_ms(3_600_000);
+    let device = net.device();
+    let now = device.timer.now_ms().await;
+    let (tx_config, _rx) = device.mac.retransmit_config(&mut rand::rngs::OsRng, 17, now);
+    let toa_ms = frame_airtime_ms(&tx_config.rf.modulation, 17);
+    let (_, band) = device.mac.region.duty_cycle_band(tx_config.rf.frequency).unwrap();
+    let room = band.regulation.allowed_ms() - toa_ms;
+    device.mac.account_uplink(&tx_config, room - room % TICK_MS, now);
+    // Let the silence that owes pass. The band stays full.
+    net.timer().advance_ms(60_000);
+
+    // The application frame takes the last of the band and owes `toa_ms`
+    // of silence. The certification answer staged in its RX1 has no room
+    // in the band for the rest of the hour.
+    let r = net.exchange(&[4, 5, 6], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("09"))).await;
+    r.expect_rx_complete();
+
+    // `send` did not sit out the band's wait to get the answer out.
+    let longest = net
+        .timer()
+        .timers()
+        .await
+        .into_iter()
+        .filter_map(|(kind, ms)| (kind == TimerKind::Delay).then_some(ms))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        longest <= u64::from(toa_ms),
+        "send waited {longest} ms for the answer, the silence owed is {toa_ms} ms"
+    );
 }
