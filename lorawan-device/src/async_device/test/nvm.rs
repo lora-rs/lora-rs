@@ -340,7 +340,7 @@ async fn port_disable_persists_before_the_reset_event() {
     Device::handle_mac_response(
         &mut device.override_periodicity,
         #[cfg(feature = "class-c")]
-        &mut device.class_c,
+        &mut device.device_class,
         &mut device.radio_buffer,
         &mut device.mac,
         &mut device.radio,

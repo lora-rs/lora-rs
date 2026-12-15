@@ -179,12 +179,12 @@ async fn dut_reset_req_resets_the_device() {
 #[tokio::test]
 async fn dut_reset_req_returns_the_device_to_class_a() {
     let mut net = util::setup_with_session_class_c().await;
-    assert!(net.device().class_c);
+    assert!(net.device().class_c());
 
     let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("01"))).await;
     r.expect_rx_complete();
 
-    assert!(!net.device().class_c);
+    assert!(!net.device().class_c());
 }
 
 #[tokio::test]

@@ -19,6 +19,8 @@ use crate::{
 
 #[cfg(feature = "class-c")]
 use self::radio::RxQuality;
+#[cfg(feature = "class-c")]
+use lorawan::types::DeviceClass;
 
 pub mod radio;
 
@@ -96,7 +98,7 @@ where
     #[cfg(feature = "certification")]
     override_periodicity: Option<u16>,
     #[cfg(feature = "class-c")]
-    class_c: bool,
+    device_class: DeviceClass,
 }
 
 #[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
@@ -320,7 +322,7 @@ where
             #[cfg(feature = "certification")]
             override_periodicity: None,
             #[cfg(feature = "class-c")]
-            class_c: false,
+            device_class: DeviceClass::A,
         }
     }
 }
@@ -383,7 +385,7 @@ where
             #[cfg(feature = "certification")]
             override_periodicity: None,
             #[cfg(feature = "class-c")]
-            class_c: false,
+            device_class: DeviceClass::A,
         })
     }
 
@@ -414,7 +416,7 @@ where
     /// uplink is sent to the LNS.
     #[cfg(feature = "class-c")]
     pub fn enable_class_c(&mut self) {
-        self.class_c = true;
+        self.device_class = DeviceClass::C;
     }
 
     /// Sets the port range for frames sent to multicast groups: a frame to the address of one of
@@ -485,7 +487,21 @@ where
     /// Class C listen.
     #[cfg(feature = "class-c")]
     pub fn disable_class_c(&mut self) {
-        self.class_c = false;
+        self.device_class = DeviceClass::A;
+    }
+
+    /// The class the device operates in.
+    ///
+    /// Class A by default, or Class C once [`enable_class_c`](Self::enable_class_c) is called.
+    #[cfg(feature = "class-c")]
+    pub fn device_class(&self) -> DeviceClass {
+        self.device_class
+    }
+
+    /// Whether the device operates in Class C.
+    #[cfg(feature = "class-c")]
+    fn class_c(&self) -> bool {
+        matches!(self.device_class, DeviceClass::C)
     }
 
     pub fn get_session(&mut self) -> Option<&Session> {
@@ -862,7 +878,7 @@ where
 
     async fn window_complete(&mut self) -> Result<(), Error<R::PhyError>> {
         #[cfg(feature = "class-c")]
-        if self.class_c {
+        if self.class_c() {
             let rf_config = self.mac.get_rxc_config();
             return self.radio.setup_rx(rf_config).await.map_err(Error::Radio);
         }
@@ -887,7 +903,7 @@ where
     ) -> Result<Option<mac::Response>, Error<R::PhyError>> {
         use futures::pin_mut;
 
-        if !self.class_c {
+        if !self.class_c() {
             self.radio.warm_sleep().await.map_err(Error::Radio)?;
             self.timer.at(duration.into()).await;
             return Ok(None);
@@ -926,7 +942,7 @@ where
                         #[cfg(feature = "certification")]
                         &mut self.override_periodicity,
                         #[cfg(feature = "class-c")]
-                        &mut self.class_c,
+                        &mut self.device_class,
                         &mut self.radio_buffer,
                         &mut self.mac,
                         &mut self.radio,
@@ -970,7 +986,7 @@ where
         timeout_ms: u32,
     ) -> Result<Option<mac::Response>, Error<R::PhyError>> {
         #[cfg(feature = "class-c")]
-        if self.class_c {
+        if self.class_c() {
             use futures::pin_mut;
             let rx_config = self.mac.get_rxc_config();
             let timeout_fut = self.timer.delay_ms(u64::from(timeout_ms));
@@ -999,7 +1015,7 @@ where
                             #[cfg(feature = "certification")]
                             &mut self.override_periodicity,
                             #[cfg(feature = "class-c")]
-                            &mut self.class_c,
+                            &mut self.device_class,
                             &mut self.radio_buffer,
                             &mut self.mac,
                             &mut self.radio,
@@ -1061,7 +1077,7 @@ where
         // retained configuration through the gap so RX2 gets the fast warm
         // wake (class C instead returns to RXC listening right away).
         #[cfg(feature = "class-c")]
-        if self.class_c {
+        if self.class_c() {
             self.window_complete().await?;
         }
 
@@ -1093,7 +1109,7 @@ where
     #[allow(unused_variables, clippy::too_many_arguments)]
     async fn handle_mac_response(
         #[cfg(feature = "certification")] periodicity_override: &mut Option<u16>,
-        #[cfg(feature = "class-c")] class_c: &mut bool,
+        #[cfg(feature = "class-c")] device_class: &mut DeviceClass,
         radio_buffer: &mut RadioBuffer<N>,
         mac: &mut Mac,
         radio: &mut R,
@@ -1127,7 +1143,7 @@ where
                         *periodicity_override = None;
                         #[cfg(feature = "class-c")]
                         {
-                            *class_c = false;
+                            *device_class = DeviceClass::A;
                         }
                         handler.reboot();
                         Ok(None)
@@ -1191,7 +1207,7 @@ where
                         #[cfg(feature = "certification")]
                         &mut self.override_periodicity,
                         #[cfg(feature = "class-c")]
-                        &mut self.class_c,
+                        &mut self.device_class,
                         &mut self.radio_buffer,
                         &mut self.mac,
                         &mut self.radio,
@@ -1231,7 +1247,7 @@ where
                 #[cfg(feature = "certification")]
                 &mut self.override_periodicity,
                 #[cfg(feature = "class-c")]
-                &mut self.class_c,
+                &mut self.device_class,
                 &mut self.radio_buffer,
                 &mut self.mac,
                 &mut self.radio,

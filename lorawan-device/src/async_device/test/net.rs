@@ -219,7 +219,7 @@ where
         let mut last = self.timer.get_armed_count().await;
         let device = self.device.take().expect("device not in use");
         #[cfg(feature = "class-c")]
-        let class_c = device.class_c;
+        let class_c = device.class_c();
         #[cfg(not(feature = "class-c"))]
         let class_c = false;
         assert!(action.rxc.is_empty() || class_c, "rxc_after needs a class C device");
