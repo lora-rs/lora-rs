@@ -371,3 +371,36 @@ async fn eu868_dutycyclereq_certification_answer_waits_out_the_silence() {
     let ans_toa = frame_airtime_ms(&ans.tx_config().rf.modulation, ans.data().len().min(255) as u8);
     assert_eq!(net.device().duty_cycle_silence_ms().await, ans_toa * 127);
 }
+
+/// A repetition of the frame (NbTrans) is a transmission like any other:
+/// it must not go on air while the silence owed for the previous one is
+/// still due.
+#[tokio::test]
+#[should_panic(expected = "repetitions went out after 0 ms of silence")]
+async fn eu868_dutycyclereq_retransmissions_respect_the_silence() {
+    let (radio, timer, mut device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    device.mac.configuration.nb_trans = 3;
+    let mut net = Net::new(radio, timer, device).await;
+
+    // The network sets 1/2 duty cycle (silence = ToA). The downlink ends
+    // this uplink's repetitions.
+    let r = net.exchange(&[1, 2, 3], 1, false, ExchangeAction::rx1(Pkt::mac("0401"))).await;
+    r.expect_downlink_received();
+    assert_eq!(r.uplinks().len(), 1);
+
+    // No downlink answers the next uplink, so it is repeated.
+    let r = net.exchange(&[1, 2, 3], 1, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+
+    // Every repetition that went on air was preceded by the silence its
+    // predecessor owed.
+    let up0 = r.uplink(0);
+    let toa = frame_airtime_ms(&up0.tx_config().rf.modulation, up0.data().len().min(255) as u8);
+    let repetitions = r.uplinks().len() as u64 - 1;
+    let waited: u64 = armed_delays(net.timer()).await.iter().sum();
+    assert!(
+        waited >= repetitions * u64::from(toa),
+        "{repetitions} repetitions went out after {waited} ms of silence, each owes {toa} ms"
+    );
+}
