@@ -700,9 +700,9 @@ where
                 }
                 // A repetition is a transmission like any other: it must not
                 // go on air while the silence owed by its predecessor is
-                // still due.
-                let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
-                if silence_ms > 0
+                // still due. Each repetition owes only its own silence.
+                if let Some(silence_ms) =
+                    self.mac.duty_cycle_silence_wait_ms(self.timer.now_ms().await)
                     && let Some(response) = self.retransmit_wait(silence_ms).await?
                 {
                     break response;

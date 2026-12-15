@@ -327,6 +327,12 @@ impl Mac {
         self.scheduler.silence_remaining_ms(now_ms)
     }
 
+    /// How long to wait (ms) until the network duty-cycle silence is over
+    /// and the next transmission may start. `None` means start now.
+    pub(crate) fn duty_cycle_silence_wait_ms(&mut self, now_ms: Option<u64>) -> Option<u32> {
+        self.scheduler.silence_wait_ms(now_ms)
+    }
+
     /// Account a completed uplink's airtime to the duty-cycle budgets.
     pub(crate) fn account_uplink(
         &mut self,
