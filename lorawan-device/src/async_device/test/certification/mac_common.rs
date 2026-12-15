@@ -376,7 +376,6 @@ async fn eu868_dutycyclereq_certification_answer_waits_out_the_silence() {
 /// it must not go on air while the silence owed for the previous one is
 /// still due.
 #[tokio::test]
-#[should_panic(expected = "repetitions went out after 0 ms of silence")]
 async fn eu868_dutycyclereq_retransmissions_respect_the_silence() {
     let (radio, timer, mut device) =
         util::session_with_region(crate::region::EU868::new_eu868().into());

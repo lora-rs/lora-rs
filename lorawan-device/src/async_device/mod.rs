@@ -698,6 +698,15 @@ where
                         break response;
                     }
                 }
+                // A repetition is a transmission like any other: it must not
+                // go on air while the silence owed by its predecessor is
+                // still due.
+                let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
+                if silence_ms > 0
+                    && let Some(response) = self.retransmit_wait(silence_ms).await?
+                {
+                    break response;
+                }
                 // Every retry reselects its channel, so each attempt is
                 // checked against its own band budget.
                 // A retry that no longer fits ends the cycle.
