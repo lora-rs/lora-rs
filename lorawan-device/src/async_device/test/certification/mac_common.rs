@@ -408,7 +408,6 @@ async fn eu868_dutycyclereq_retransmissions_respect_the_silence() {
 /// repetition has waited it out, it is served and the next repetition owes
 /// only its own.
 #[tokio::test]
-#[should_panic(expected = "a repetition waited 660 ms")]
 async fn dutycyclereq_retransmissions_without_a_clock_wait_each_silence_once() {
     let (radio, timer, mut device) = util::setup_without_clock_with_session();
     device.mac.configuration.nb_trans = 3;
