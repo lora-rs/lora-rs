@@ -160,6 +160,19 @@ pub enum MulticastResponse {
     },
 }
 
+/// Outcome of sending a pending staged answer or immediate ack as a
+/// forced uplink while a duty cycle is in effect.
+enum ForcedUplink {
+    /// The frame is prepared in the radio buffer, ready for its uplink cycle.
+    Ready(radio::TxConfig, mac::RxWindows),
+    /// A downlink ended the silence wait.
+    Interrupted(mac::Response),
+    /// The band is full, so the answer stays pending for a later uplink.
+    Deferred,
+    /// The session expired, so no further uplink can be prepared.
+    SessionExpired,
+}
+
 impl<R> From<mac::Error> for Error<R> {
     fn from(e: mac::Error) -> Self {
         match e {
@@ -629,6 +642,45 @@ where
         })
     }
 
+    /// Send a pending staged answer or immediate ack as a forced uplink,
+    /// waiting out any duty-cycle silence due in the meantime.
+    ///
+    /// The frame is prepared in the radio buffer. A still-full band defers
+    /// it to a later uplink instead of blocking here.
+    async fn send_pending_answer(&mut self) -> Result<ForcedUplink, Error<R::PhyError>> {
+        let empty = SendData { data: &[], fport: 0, confirmed: false };
+        loop {
+            // Read before `send`, which clears the debt (see `silence_wait_ms`).
+            let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
+            match self.mac.send::<G, N>(
+                &mut self.rng,
+                &mut self.radio_buffer,
+                &empty,
+                self.timer.now_ms().await,
+            ) {
+                Ok((tx_config, rx_windows, _fcnt_up)) => {
+                    return Ok(ForcedUplink::Ready(tx_config, rx_windows));
+                }
+                Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                    if silence_ms > 0 {
+                        // Wait out the owed silence, not the band.
+                        if let Some(response) = self.retransmit_wait(silence_ms).await? {
+                            return Ok(ForcedUplink::Interrupted(response));
+                        }
+                    } else {
+                        debug!(
+                            "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
+                            remaining_ms
+                        );
+                        return Ok(ForcedUplink::Deferred);
+                    }
+                }
+                Err(mac::Error::SessionExpired) => return Ok(ForcedUplink::SessionExpired),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
     /// Run the complete uplink cycle of a frame staged in
     /// `retransmit_buffer`: transmit it, then run its RX windows and NbTrans
     /// retransmissions until the MAC reports a terminal response.
@@ -735,43 +787,18 @@ where
             if !(self.mac.has_pending_package_answer() || self.mac.has_pending_immediate_ack()) {
                 return Ok(reported.unwrap_or(mac::Response::NoUpdate));
             }
-            let empty = SendData { data: &[], fport: 0, confirmed: false };
-            let (forced_tx, forced_rx, _fcnt_up) = loop {
-                // Read before `send`, which clears the debt (see
-                // `silence_wait_ms`).
-                let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
-                match self.mac.send::<G, N>(
-                    &mut self.rng,
-                    &mut self.radio_buffer,
-                    &empty,
-                    self.timer.now_ms().await,
-                ) {
-                    Ok(v) => break v,
-                    Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
-                        if silence_ms > 0 {
-                            // Wait out the owed silence, not the band.
-                            // A still-full band defers the frame.
-                            if let Some(response) = self.retransmit_wait(silence_ms).await? {
-                                return Ok(response);
-                            }
-                        } else {
-                            // The band budget cannot fit it yet: it stays pending and
-                            // goes out on a later uplink, keeping the application's
-                            // uplink result.
-                            debug!(
-                                "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
-                                remaining_ms
-                            );
-                            return Ok(reported.unwrap_or(mac::Response::NoUpdate));
-                        }
-                    }
-                    Err(mac::Error::SessionExpired) => return Ok(mac::Response::SessionExpired),
-                    Err(e) => return Err(e.into()),
+            match self.send_pending_answer().await? {
+                ForcedUplink::Ready(forced_tx, forced_rx) => {
+                    self.retransmit_buffer.clear();
+                    self.retransmit_buffer
+                        .extend_from_slice(self.radio_buffer.as_ref_for_read())
+                        .unwrap();
+                    (tx_config, rx_windows) = (forced_tx, forced_rx);
                 }
-            };
-            self.retransmit_buffer.clear();
-            self.retransmit_buffer.extend_from_slice(self.radio_buffer.as_ref_for_read()).unwrap();
-            (tx_config, rx_windows) = (forced_tx, forced_rx);
+                ForcedUplink::Interrupted(response) => return Ok(response),
+                ForcedUplink::Deferred => return Ok(reported.unwrap_or(mac::Response::NoUpdate)),
+                ForcedUplink::SessionExpired => return Ok(mac::Response::SessionExpired),
+            }
         }
     }
 
@@ -1221,49 +1248,20 @@ where
             // Handle pending ACKs or staged package answers as regular uplinks,
             // waiting out any duty-cycle silence due in the meantime.
             if self.mac.has_pending_immediate_ack() || self.mac.has_pending_package_answer() {
-                let empty = SendData { data: &[], fport: 0, confirmed: false };
-                loop {
-                    // Read before `send`, which clears the debt (see
-                    // `silence_wait_ms`).
-                    let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
-                    match self.mac.send::<G, N>(
-                        &mut self.rng,
-                        &mut self.radio_buffer,
-                        &empty,
-                        self.timer.now_ms().await,
-                    ) {
-                        Ok((tx_config, rx_windows, _fcnt_up)) => {
-                            self.retransmit_buffer.clear();
-                            self.retransmit_buffer
-                                .extend_from_slice(self.radio_buffer.as_ref_for_read())
-                                .unwrap();
-                            // A downlink received in the ACK's own windows is
-                            // queued for [`take_downlink`](Self::take_downlink).
-                            let _ = self.run_uplink_cycle(tx_config, rx_windows).await?;
-                            break;
-                        }
-                        Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
-                            if silence_ms > 0 {
-                                // Wait out the owed silence, not the band.
-                                // A still-full band defers the ack.
-                                if let Some(response) = self.retransmit_wait(silence_ms).await? {
-                                    return Ok(response.into());
-                                }
-                            } else {
-                                // The band budget cannot fit it yet: skip the forced
-                                // uplink and let the ACK or answer go out on a later
-                                // uplink, keeping the application's downlink response.
-                                debug!(
-                                    "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
-                                    remaining_ms
-                                );
-                                break;
-                            }
-                        }
-                        Err(mac::Error::SessionExpired) => {
-                            return Ok(ListenResponse::SessionExpired);
-                        }
-                        Err(e) => return Err(e.into()),
+                match self.send_pending_answer().await? {
+                    ForcedUplink::Ready(tx_config, rx_windows) => {
+                        self.retransmit_buffer.clear();
+                        self.retransmit_buffer
+                            .extend_from_slice(self.radio_buffer.as_ref_for_read())
+                            .unwrap();
+                        // A downlink received in the ACK's own windows is
+                        // queued for [`take_downlink`](Self::take_downlink).
+                        let _ = self.run_uplink_cycle(tx_config, rx_windows).await?;
+                    }
+                    ForcedUplink::Interrupted(response) => return Ok(response.into()),
+                    ForcedUplink::Deferred => {}
+                    ForcedUplink::SessionExpired => {
+                        return Ok(ListenResponse::SessionExpired);
                     }
                 }
             }
