@@ -403,3 +403,36 @@ async fn eu868_dutycyclereq_retransmissions_respect_the_silence() {
         "{repetitions} repetitions went out after {waited} ms of silence, each owes {toa} ms"
     );
 }
+
+/// Without a clock the silence is a duration, not a deadline: once a
+/// repetition has waited it out, it is served and the next repetition owes
+/// only its own.
+#[tokio::test]
+#[should_panic(expected = "a repetition waited 660 ms")]
+async fn dutycyclereq_retransmissions_without_a_clock_wait_each_silence_once() {
+    let (radio, timer, mut device) = util::setup_without_clock_with_session();
+    device.mac.configuration.nb_trans = 3;
+    let mut net = Net::new(radio, timer, device).await;
+
+    // The network sets 1/2 duty cycle (silence = ToA). The downlink ends
+    // this uplink's repetitions.
+    let r = net.exchange(&[1, 2, 3], 1, false, ExchangeAction::rx1(Pkt::mac("0401"))).await;
+    r.expect_downlink_received();
+    let before = armed_delays(net.timer()).await.len();
+
+    // No downlink answers the next uplink, so it is repeated twice.
+    let r = net.exchange(&[1, 2, 3], 1, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+    assert_eq!(r.uplinks().len(), 3);
+
+    let up0 = r.uplink(0);
+    let toa = frame_airtime_ms(&up0.tx_config().rf.modulation, up0.data().len().min(255) as u8);
+    let waits = armed_delays(net.timer()).await.split_off(before);
+    let longest = waits.iter().copied().max().unwrap_or(0);
+    assert!(
+        longest <= u64::from(toa),
+        "a repetition waited {longest} ms, each transmission owes {toa} ms (waits: {waits:?})"
+    );
+    // The last transmission owes its own silence, nothing more.
+    assert_eq!(net.device().duty_cycle_silence_ms().await, toa);
+}
