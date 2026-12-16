@@ -383,14 +383,17 @@ impl<R: DynamicChannelRegion> RegionHandler for DynamicChannelPlan<R> {
             && let Some(mut channel) = self.channels[index as usize]
             && channel.frequency != 0
         {
-            channel.dl_frequency = if freq == channel.frequency {
-                // Reset downlink frequency
-                None
-            } else {
-                // Update downlink frequency
-                Some(freq)
-            };
-            self.channels[index as usize] = Some(channel);
+            // A rejected frequency must not become the channel's RX1 frequency.
+            if freq_valid {
+                channel.dl_frequency = if freq == channel.frequency {
+                    // Reset downlink frequency
+                    None
+                } else {
+                    // Update downlink frequency
+                    Some(freq)
+                };
+                self.channels[index as usize] = Some(channel);
+            }
             return (freq_valid, true);
         }
         (freq_valid, false)
@@ -714,6 +717,32 @@ mod tests {
             let (_freq_ack, updated) = config.channel_dl_update(index, VALID_FREQ);
             assert!(!updated);
         }
+    }
+
+    // An out-of-band DlChannelReq must not end up as channel's RX1 frequency.
+    #[test]
+    fn channel_dl_update_invalid_frequency_should_not_be_accepted() {
+        let mut config = Configuration::new(Region::EU868);
+        let dr = Some(DataRateRange::new_range(DR::_0, DR::_5));
+        assert_eq!(
+            config.handle_new_channel(VALID_INDEX, VALID_FREQ, dr, ModulationSupport::LORA),
+            (true, true)
+        );
+
+        // 910.3 MHz is a US915 frequency, out of band for EU868.
+        let (freq_ack, _) = config.channel_dl_update(VALID_INDEX, 910_300_000);
+        assert!(!freq_ack, "the answer must reject the frequency");
+
+        let rx1 = match &config.state {
+            crate::region::State::EU868(plan) => {
+                plan.channels[VALID_INDEX as usize].unwrap().rx1_frequency()
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            rx1, VALID_FREQ,
+            "the rejected frequency must not become the channel's RX1 frequency"
+        );
     }
 
     // In-range indices past the join channels still work as before.
