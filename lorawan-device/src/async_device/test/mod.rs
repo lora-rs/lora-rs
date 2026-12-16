@@ -28,6 +28,9 @@ mod maccommands;
 
 mod nvm;
 
+#[cfg(feature = "region-eu868")]
+mod duty_cycle;
+
 #[cfg(feature = "class-c")]
 mod class_c;
 
