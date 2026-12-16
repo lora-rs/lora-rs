@@ -615,6 +615,13 @@ where
     /// transmits (such as certification answer frames on FPort 224), which are
     /// followed by RX windows like any other uplink.
     ///
+    /// The duty cycle adds a wait before each repetition. A repetition does not
+    /// go on air until the silence its predecessor owes has passed, and this
+    /// grows with the MaxDutyCycle set by DutyCycleReq. When silence is already
+    /// due at call time, `send` does not wait and returns
+    /// `Error::DutyCycleBackoff { remaining_ms }` to the application, which
+    /// should retry once that period has elapsed.
+    ///
     /// After the last confirmed attempt, `send` waits `RETRANSMIT_TIMEOUT` before
     /// returning `SendResponse::NoAck`. In Class C mode the wait is spent listening
     /// for downlinks, so the device is not deaf during the wait. The next uplink can
@@ -1243,6 +1250,11 @@ where
     /// and the caller is expected to be awaiting this message at all times.
     /// Calling it outside class C mode is a radio error: the radio is not set
     /// up for RXC.
+    ///
+    /// Under a duty cycle the immediate ack for a confirmed downlink waits out
+    /// the owed silence, which can hold this call pending. The ack is dropped
+    /// instead of sent when that silence would outlast the Class C answer
+    /// deadline, and listening continues.
     #[cfg(feature = "class-c")]
     pub async fn rxc_listen(&mut self) -> Result<ListenResponse, Error<R::PhyError>> {
         let rx_config = self.mac.get_rxc_config();
