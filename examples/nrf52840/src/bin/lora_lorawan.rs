@@ -49,7 +49,17 @@ pub fn generate_delay(rng: &mut Rng<'static, Async>, retries: u16) -> u16 {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    let p = embassy_nrf::init(Default::default());
+
+    // RAK4630 has both 32MHz and 32.768KHz crystals
+    let clocks = {
+        use embassy_nrf::config::{Config, HfclkSource, LfclkSource};
+        let mut config = Config::default();
+        config.hfclk_source = HfclkSource::ExternalXtal;
+        config.lfclk_source = LfclkSource::ExternalXtal;
+        config
+    };
+
+    let p = embassy_nrf::init(clocks);
 
     let nss = Output::new(p.P1_10, Level::High, OutputDrive::Standard);
     let reset = Output::new(p.P1_06, Level::High, OutputDrive::Standard);
