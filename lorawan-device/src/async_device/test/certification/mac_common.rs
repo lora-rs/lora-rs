@@ -18,9 +18,9 @@
 //! TODO:
 //! * TXParamSetupReq (2.5.6)
 //! * LinkADRReq (2.5.8)
+use super::util::armed_delays;
 use super::{decrypt_uplink, net, util};
 use crate::DeviceHandler;
-use crate::async_device::test::timer::{TimerChannel, TimerKind};
 use crate::mac::frame_airtime_ms;
 use crate::test_util::Uplink;
 use net::{ExchangeAction, Net, Pkt};
@@ -29,17 +29,6 @@ use std::sync::atomic::Ordering;
 use lorawan::maccommands::parse_uplink_mac_commands;
 use lorawan::parser::FrmPayload;
 use lorawan::types::DR;
-
-/// The durations (ms) of every Delay-kind timer the device armed so far,
-/// in order.
-async fn armed_delays(timer: &TimerChannel) -> Vec<u64> {
-    timer
-        .timers()
-        .await
-        .into_iter()
-        .filter_map(|(kind, ms)| (kind == TimerKind::Delay).then_some(ms))
-        .collect()
-}
 
 /// Check an uplink is a certification answer (FPort 224) with `payload`.
 pub(super) fn assert_cp_answer(uplink: &Uplink, payload: &[u8]) {
@@ -434,4 +423,37 @@ async fn dutycyclereq_retransmissions_without_a_clock_wait_each_silence_once() {
     );
     // The last transmission owes its own silence, nothing more.
     assert_eq!(net.device().duty_cycle_silence_ms().await, toa);
+}
+
+/// A staged certification answer is a forced uplink like the NbTrans
+/// repetitions: it waits out the silence owed by the uplink that staged it,
+/// about 167 s at SF12 with MaxDutyCycle 7.
+#[tokio::test]
+#[cfg(feature = "region-eu868")]
+async fn eu868_sf12_staged_answer_waits_out_the_very_long_silence() {
+    let (radio, timer, mut device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    // EU868 DR0 is SF12BW125, the slowest datarate.
+    device.mac.configuration.data_rate = DR::_0;
+    let mut net = Net::new(radio, timer, device).await;
+
+    // The network sets MaxDutyCycle 7.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0407"))).await;
+    r.expect_downlink_received();
+
+    // The next uplink incurs the silence. The certification answer staged in
+    // its RX1 waits that silence out before it goes on air.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("09"))).await;
+    r.expect_rx_complete();
+    assert_eq!(r.uplinks().len(), 2, "the answer is sent");
+    let mut answer = r.uplink(1).clone();
+    let dl = decrypt_uplink(&mut answer);
+    assert_eq!(dl.f_port(), Some(224), "the answer replaces the app data");
+
+    let up0 = r.uplink(0);
+    let toa = frame_airtime_ms(&up0.tx_config().rf.modulation, up0.data().len().min(255) as u8);
+    // ToA * (2^7 - 1)
+    let due = u64::from(toa) * 127;
+    let delays = armed_delays(net.timer()).await;
+    assert_eq!(delays, vec![due], "unexpected waits: {delays:?}");
 }

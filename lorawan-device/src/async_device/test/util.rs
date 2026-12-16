@@ -164,3 +164,14 @@ async fn setup_with_session_class_c_clocked(clocked: bool) -> Net {
 pub fn setup() -> (RadioChannel, TimerChannel, Device) {
     setup_internal((), None, true)
 }
+
+/// The durations (ms) of every Delay-kind timer the device armed so far,
+/// in order.
+pub async fn armed_delays(timer: &TimerChannel) -> Vec<u64> {
+    timer
+        .timers()
+        .await
+        .into_iter()
+        .filter_map(|(kind, ms)| (kind == TimerKind::Delay).then_some(ms))
+        .collect()
+}
