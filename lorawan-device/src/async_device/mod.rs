@@ -168,8 +168,8 @@ pub enum MulticastResponse {
 /// Outcome of sending a pending staged answer or immediate ack as a
 /// forced uplink while a duty cycle is in effect.
 enum ForcedUplink {
-    /// The frame is prepared in the radio buffer, ready for its uplink cycle.
-    Ready(radio::TxConfig, mac::RxWindows),
+    /// Transmit config, receive windows, and the class C answer deadline.
+    Ready(radio::TxConfig, mac::RxWindows, Option<u64>),
     /// A downlink ended the silence wait.
     Interrupted(mac::Response),
     /// The band is full, so the answer stays pending for a later uplink.
@@ -661,7 +661,7 @@ where
         self.retransmit_buffer.clear();
         self.retransmit_buffer.extend_from_slice(self.radio_buffer.as_ref_for_read()).unwrap();
 
-        let response = self.run_uplink_cycle(tx_config, rx_windows).await?;
+        let response = self.run_uplink_cycle(tx_config, rx_windows, None).await?;
         Ok(match response {
             mac::Response::NoUpdate => SendResponse::RxComplete,
             response => response.into(),
@@ -675,6 +675,13 @@ where
     /// it to a later uplink instead of blocking here.
     async fn send_pending_answer(&mut self) -> Result<ForcedUplink, Error<R::PhyError>> {
         let empty = SendData { data: &[], fport: 0, confirmed: false };
+        // The answer deadline runs from the confirmed downlink being answered.
+        let mut ack_deadline: Option<u64> = None;
+        if self.mac.has_pending_immediate_ack()
+            && let Some(now) = self.timer.now_ms().await
+        {
+            ack_deadline = Some(now.saturating_add(u64::from(self.mac.class_c_answer_budget_ms())));
+        }
         loop {
             // Read before `send`, which clears the debt (see `silence_wait_ms`).
             let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
@@ -685,7 +692,7 @@ where
                 self.timer.now_ms().await,
             ) {
                 Ok((tx_config, rx_windows, _fcnt_up)) => {
-                    return Ok(ForcedUplink::Ready(tx_config, rx_windows));
+                    return Ok(ForcedUplink::Ready(tx_config, rx_windows, ack_deadline));
                 }
                 Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
                     if self.mac.has_pending_immediate_ack()
@@ -743,6 +750,7 @@ where
         &mut self,
         mut tx_config: radio::TxConfig,
         mut rx_windows: mac::RxWindows,
+        mut ack_deadline: Option<u64>,
     ) -> Result<mac::Response, Error<R::PhyError>> {
         let mut reported: Option<mac::Response> = None;
         loop {
@@ -804,11 +812,17 @@ where
                 // A repetition is a transmission like any other: it must not
                 // go on air while the silence owed by its predecessor is
                 // still due. Each repetition owes only its own silence.
-                if let Some(silence_ms) =
-                    self.mac.duty_cycle_silence_wait_ms(self.timer.now_ms().await)
-                    && let Some(response) = self.retransmit_wait(silence_ms).await?
-                {
-                    break response;
+                let now = self.timer.now_ms().await;
+                if let Some(silence_ms) = self.mac.duty_cycle_silence_wait_ms(now) {
+                    // End the repetitions if the next copy would miss the answer deadline.
+                    if let (Some(now), Some(deadline)) = (now, ack_deadline)
+                        && now.saturating_add(u64::from(silence_ms)) > deadline
+                    {
+                        break self.mac.end_retransmissions();
+                    }
+                    if let Some(response) = self.retransmit_wait(silence_ms).await? {
+                        break response;
+                    }
                 }
                 // Every retry reselects its channel, so each attempt is
                 // checked against its own band budget.
@@ -839,12 +853,13 @@ where
                 return Ok(reported.unwrap_or(mac::Response::NoUpdate));
             }
             match self.send_pending_answer().await? {
-                ForcedUplink::Ready(forced_tx, forced_rx) => {
+                ForcedUplink::Ready(forced_tx, forced_rx, forced_deadline) => {
                     self.retransmit_buffer.clear();
                     self.retransmit_buffer
                         .extend_from_slice(self.radio_buffer.as_ref_for_read())
                         .unwrap();
                     (tx_config, rx_windows) = (forced_tx, forced_rx);
+                    ack_deadline = forced_deadline;
                 }
                 ForcedUplink::Interrupted(response) => return Ok(response),
                 ForcedUplink::Deferred => return Ok(reported.unwrap_or(mac::Response::NoUpdate)),
@@ -1338,14 +1353,14 @@ where
             // waiting out any duty-cycle silence due in the meantime.
             if self.mac.has_pending_immediate_ack() || self.mac.has_pending_package_answer() {
                 match self.send_pending_answer().await? {
-                    ForcedUplink::Ready(tx_config, rx_windows) => {
+                    ForcedUplink::Ready(tx_config, rx_windows, ack_deadline) => {
                         self.retransmit_buffer.clear();
                         self.retransmit_buffer
                             .extend_from_slice(self.radio_buffer.as_ref_for_read())
                             .unwrap();
                         // A downlink received in the ACK's own windows is
                         // queued for [`take_downlink`](Self::take_downlink).
-                        let _ = self.run_uplink_cycle(tx_config, rx_windows).await?;
+                        let _ = self.run_uplink_cycle(tx_config, rx_windows, ack_deadline).await?;
                     }
                     ForcedUplink::Interrupted(response) => return Ok(response.into()),
                     ForcedUplink::Deferred => {}

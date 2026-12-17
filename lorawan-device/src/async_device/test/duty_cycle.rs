@@ -138,7 +138,6 @@ async fn eu868_sf12_class_c_ack_deadline_ignores_nb_trans_without_adr() {
 /// copy fits and the next one does not.
 #[tokio::test]
 #[cfg(feature = "class-c")]
-#[should_panic(expected = "after the confirmed downlink")]
 async fn eu868_sf12_class_c_ack_repetitions_stop_at_the_deadline() {
     let mut net = sf12_class_c_under_max_duty_cycle(4).await;
     net.device().mac.configuration.nb_trans = 3;
