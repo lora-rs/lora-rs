@@ -285,6 +285,9 @@ where
                 .write(&[OpCode::Calibrate.value(), 0b0111_1111], false)
                 .await?;
             self.intf.iv.wait_on_busy().await?;
+            // Fall back to XOSC after Tx/Rx so the TCXO stays powered.
+            let rx_tx_fallback = [OpCode::SetTxFallbackMode.value(), FallbackMode::StandbyXosc.value()];
+            self.intf.write(&rx_tx_fallback, false).await?;
         }
 
         // Enable LoRa packet engine...
@@ -385,10 +388,15 @@ where
         Ok(())
     }
 
-    // Use standby mode RC (not XOSC).
     async fn set_standby(&mut self) -> Result<(), RadioError> {
-        let op_code_and_standby_mode = [OpCode::SetStandby.value(), StandbyMode::RC.value()];
-        self.intf.write(&op_code_and_standby_mode, false).await?;
+        // XOSC standby keeps the TCXO powered for timed Tx/Rx.
+        let standby_mode = if self.config.tcxo_ctrl.is_some() {
+            StandbyMode::XOSC
+        } else {
+            StandbyMode::RC
+        };
+        let cmd = [OpCode::SetStandby.value(), standby_mode.value()];
+        self.intf.write(&cmd, false).await?;
         self.intf.iv.disable_rf_switch().await
     }
 
