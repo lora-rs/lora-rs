@@ -555,19 +555,21 @@ impl Mac {
     }
 
     /// How long the network waits for an answer to a class C confirmed
-    /// downlink: `CLASS_C_RESP_TIMEOUT` per transmission, plus a receive
-    /// delay for each retry the ADR bit allows.
+    /// downlink.
+    ///
+    /// - With the ADR bit set: `CLASS_C_RESP_TIMEOUT` scaled by NbTrans
+    ///   plus a receive delay per retry.
+    /// - With the ADR bit unset: `CLASS_C_RESP_TIMEOUT`.
     pub(crate) fn class_c_answer_budget_ms(&self) -> u32 {
         let (nb_trans, adr) = match &self.state {
             State::Joined(_) => (self.configuration.nb_trans, self.configuration.adr_enabled),
             _ => (1, false),
         };
+        if !adr {
+            return region::constants::CLASS_C_RESP_TIMEOUT;
+        }
         region::constants::CLASS_C_RESP_TIMEOUT.saturating_mul(u32::from(nb_trans))
-            + if adr {
-                region::constants::RECEIVE_DELAY2.saturating_mul(nb_trans.saturating_sub(1) as u32)
-            } else {
-                0
-            }
+            + region::constants::RECEIVE_DELAY2.saturating_mul(nb_trans.saturating_sub(1) as u32)
     }
 
     /// Discharge a pending confirmation without answering it.
