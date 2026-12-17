@@ -704,6 +704,17 @@ where
                         if let Some(response) = self.retransmit_wait(silence_ms).await? {
                             return Ok(ForcedUplink::Interrupted(response));
                         }
+                    } else if self.mac.has_pending_immediate_ack()
+                        && remaining_ms > self.mac.class_c_answer_budget_ms()
+                    {
+                        // A full band past the deadline: treat the downlink as acknowledged.
+                        debug!(
+                            "dropping the class C ack: {} ms of backoff against a {} ms budget",
+                            remaining_ms,
+                            self.mac.class_c_answer_budget_ms()
+                        );
+                        self.mac.drop_pending_immediate_ack();
+                        return Ok(ForcedUplink::Deferred);
                     } else {
                         debug!(
                             "duty-cycle backoff: {} ms remaining, deferring the forced uplink",
