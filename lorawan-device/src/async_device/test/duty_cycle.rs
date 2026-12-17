@@ -131,3 +131,31 @@ async fn eu868_sf12_class_c_ack_deadline_ignores_nb_trans_without_adr() {
         "the ack must be dropped: the silence owed is longer than CLASS_C_RESP_TIMEOUT"
     );
 }
+
+/// The ack may be repeated NbTrans times, but no copy goes out after the
+/// deadline (L2 1.0.4: "no retransmission SHALL occur after the timeout
+/// period"). With ADR on and NbTrans 3 the deadline is 28 s. At
+/// MaxDutyCycle 4 an SF12 uplink owes about 20 s of silence, so the first
+/// copy fits and the next one does not.
+#[tokio::test]
+#[cfg(feature = "class-c")]
+#[should_panic(expected = "after the confirmed downlink")]
+async fn eu868_sf12_class_c_ack_repetitions_stop_at_the_deadline() {
+    let mut net = sf12_class_c_under_max_duty_cycle(4).await;
+    net.device().mac.configuration.nb_trans = 3;
+    let deadline = u64::from(net.device().mac.class_c_answer_budget_ms());
+    let before = util::armed_delays(net.timer()).await.len();
+
+    let action = ExchangeAction::none().rxc_after(0, Pkt::app(3, &[1, 2, 3]).confirmed());
+    let r = net.exchange(&[1, 2, 3], 3, false, action).await;
+    r.expect_rx_complete();
+
+    // The device only waits for the silence here, one wait per ack copy.
+    let waits: Vec<u64> = util::armed_delays(net.timer()).await.into_iter().skip(before).collect();
+    let waited: u64 = waits.iter().sum();
+    assert!(
+        waited <= deadline,
+        "the last ack copy left {waited} ms after the confirmed downlink, \
+         the deadline is {deadline} ms (waits: {waits:?})"
+    );
+}
