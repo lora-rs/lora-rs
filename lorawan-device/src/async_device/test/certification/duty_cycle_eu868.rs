@@ -163,7 +163,6 @@ async fn a_class_c_ack_does_not_wait_out_a_full_band() {
 /// the ACK bit set was sent").
 #[cfg(feature = "class-c")]
 #[tokio::test]
-#[should_panic(expected = "an hour after the confirmed downlink")]
 async fn a_class_c_ack_held_back_by_a_full_band_is_not_sent_late() {
     let (radio, timer, mut device) = util::session_with_region(EU868::new_eu868().into());
     device.enable_class_c();
