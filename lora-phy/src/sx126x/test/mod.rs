@@ -4,8 +4,9 @@
 mod emulator;
 mod fixtures;
 use emulator::{Chip, FakeIv, FakeSpi, Mode, RxFate, get_emulated_sx1261};
-use fixtures::{Delayer, TestFixture, get_sx126x, get_sx1262};
+use fixtures::{Delayer, TestFixture, get_sx126x, get_sx126x_with_tcxo, get_sx1262};
 
+use crate::LORAWAN_PUBLIC_SYNCWORD as SYNC_WORD;
 use crate::LoRa;
 use crate::mod_params::{RadioError, RadioMode, RxMode};
 use crate::mod_traits::RadioKind;
@@ -44,6 +45,16 @@ async fn test_standby() {
     let mut reference = reference();
     reference.set_standby(sx126x_standby_cfgs_e::SX126X_STANDBY_CFG_RC);
     let mut sx1261 = get_sx126x();
+    sx1261.set_standby().await.unwrap();
+    assert_eq!(sx1261.take_spi(), reference.inner);
+}
+
+#[tokio::test]
+async fn test_standby_tcxo_selects_xosc() {
+    // With a TCXO, standby must select XOSC to keep the TCXO powered.
+    let mut reference = reference();
+    reference.set_standby(sx126x_standby_cfgs_e::SX126X_STANDBY_CFG_XOSC);
+    let mut sx1261 = get_sx126x_with_tcxo();
     sx1261.set_standby().await.unwrap();
     assert_eq!(sx1261.take_spi(), reference.inner);
 }
@@ -209,7 +220,7 @@ async fn test_runtime_sync_word() {
     reference.set_lora_sync_word(0x34);
 
     let mut sx1261 = get_sx126x();
-    sx1261.set_lora_sync_word(0x3444).await.unwrap();
+    sx1261.set_lora_sync_word(SYNC_WORD).await.unwrap();
     assert_eq!(sx1261.take_spi().writes(), reference.inner.writes());
 
     // sync words with no legacy equivalent reach the registers unchanged
@@ -737,7 +748,7 @@ async fn test_init_rejects_impossible_retention_count() {
     for count in [5, 0xFF] {
         let chip = Chip::new();
         chip.with_model(|m| m.registers.insert(Register::RetentionList as u16, count));
-        let got = get_emulated_sx1261(&chip).init_lora(0x3444).await;
+        let got = get_emulated_sx1261(&chip).init_lora(SYNC_WORD).await;
         assert!(
             matches!(got, Err(RadioError::InvalidConfiguration)),
             "count {count}: {got:?}"
@@ -806,9 +817,29 @@ async fn test_init_lora_composed() {
     let mut sx1261 = get_sx126x();
     sx1261.spi_mut().prime_read(&RETENTION_READ, &[0u8; 9]);
     sx1261.spi_mut().prime_read(&RETENTION_READ, &RETENTION_AFTER_RX_GAIN);
-    sx1261.init_lora(0x3444).await.unwrap();
+    sx1261.init_lora(SYNC_WORD).await.unwrap();
 
     assert_eq!(sx1261.take_spi().writes(), reference_radio.inner.writes());
+}
+
+#[tokio::test]
+async fn test_init_lora_tcxo_sets_fallback_xosc() {
+    // With a TCXO, init sets the Rx/Tx fallback to STDBY_XOSC.
+    let mut sx1261 = get_sx126x_with_tcxo();
+    // Prime the retention reads so init completes.
+    const RETENTION_READ: [u8; 4] = [0x1D, 0x02, 0x9F, 0x00];
+    sx1261.spi_mut().prime_read(&RETENTION_READ, &[0u8; 9]);
+    sx1261
+        .spi_mut()
+        .prime_read(&RETENTION_READ, &[1, 0x08, 0xAC, 0, 0, 0, 0, 0, 0]);
+    sx1261.init_lora(SYNC_WORD).await.unwrap();
+    let spi = sx1261.take_spi();
+    assert!(
+        spi.writes()
+            .into_iter()
+            .any(|w| matches!(w, fixtures::Ops::Write(b) if b.len() == 2 && b[0] == 0x93 && b[1] == 0x30)),
+        "init_lora with a TCXO must issue SetRxTxFallbackMode(STDBY_XOSC)"
+    );
 }
 
 #[tokio::test]

@@ -186,6 +186,21 @@ impl StandbyMode {
     }
 }
 
+/// `SetRxTxFallbackMode` target (DS_SX1261-2 Table 13-23). Values differ from [`StandbyMode`].
+#[derive(Clone, Copy, PartialEq)]
+#[allow(dead_code)]
+pub enum FallbackMode {
+    StandbyRc = 0x20,
+    StandbyXosc = 0x30,
+    Fs = 0x40,
+}
+
+impl FallbackMode {
+    pub fn value(self) -> u8 {
+        self as u8
+    }
+}
+
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub enum RegulatorMode {

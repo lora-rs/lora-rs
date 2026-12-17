@@ -1,4 +1,4 @@
-use crate::sx126x::{Config, Sx126x, Sx1261, Sx1262};
+use crate::sx126x::{Config, Sx126x, Sx1261, Sx1262, TcxoCtrlVoltage};
 pub use crate::test_fixtures::{Delayer, DummyVariant, SpiError};
 use embedded_hal::spi::Operation;
 use embedded_hal_async::spi::SpiDevice;
@@ -157,6 +157,20 @@ pub fn get_sx1262() -> Sx126x<TestFixture, DummyVariant, Sx1262> {
         Config {
             chip: Sx1262,
             tcxo_ctrl: None,
+            use_dcdc: false,
+            rx_boost: true,
+        },
+    )
+}
+
+/// Like [`get_sx126x`] but with a TCXO configured.
+pub fn get_sx126x_with_tcxo() -> Sx126x<TestFixture, DummyVariant, Sx1261> {
+    Sx126x::new(
+        TestFixture::new(),
+        DummyVariant,
+        Config {
+            chip: Sx1261,
+            tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V7),
             use_dcdc: false,
             rx_boost: true,
         },
