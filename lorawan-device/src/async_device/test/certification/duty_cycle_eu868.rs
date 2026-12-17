@@ -156,3 +156,43 @@ async fn a_class_c_ack_does_not_wait_out_a_full_band() {
         "listen waited {longest} ms for the ack, the silence owed is {toa_ms} ms"
     );
 }
+
+/// A full band is a duty-cycle limitation too: an ack it holds back past
+/// the class C deadline is dropped, not carried by an uplink an hour
+/// later (L2 1.0.4: "the end-device SHALL act as if the uplink frame with
+/// the ACK bit set was sent").
+#[cfg(feature = "class-c")]
+#[tokio::test]
+#[should_panic(expected = "an hour after the confirmed downlink")]
+async fn a_class_c_ack_held_back_by_a_full_band_is_not_sent_late() {
+    let (radio, timer, mut device) = util::session_with_region(EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    // Fill the band, leaving room for exactly the next application frame:
+    // MHDR + FHDR + FPort + 3 bytes + MIC.
+    let device = net.device();
+    let now = device.timer.now_ms().await;
+    let (tx_config, _rx) = device.mac.retransmit_config(&mut rand::rngs::OsRng, 16, now);
+    let toa_ms = frame_airtime_ms(&tx_config.rf.modulation, 16);
+    let (_, band) = device.mac.region.duty_cycle_band(tx_config.rf.frequency).unwrap();
+    let room = band.regulation.allowed_ms() - toa_ms;
+    device.mac.account_uplink(&tx_config, room - room % TICK_MS, now);
+
+    // The application frame takes the last of the band.
+    let r = net.exchange(&[4, 5, 6], 3, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+
+    // A confirmed downlink in RXC stages an immediate ack, which has no
+    // room in the band for the rest of the hour.
+    let r = net.listen(vec![Pkt::app(3, &[1, 2, 3]).confirmed()]).await;
+    assert!(r.uplinks().is_empty(), "the band is full");
+
+    // Once the band has room again, the next uplink does not carry the ack.
+    net.timer().advance_ms(3_700_000);
+    let r = net.exchange(&[7, 8, 9], 3, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+    let mut uplink = r.uplink(0).clone();
+    let dl = decrypt_uplink(&mut uplink);
+    assert!(!dl.fhdr().fctrl().ack(), "the ack went out an hour after the confirmed downlink");
+}
