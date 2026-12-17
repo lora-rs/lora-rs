@@ -51,10 +51,11 @@ async fn test_standby() {
 
 #[tokio::test]
 async fn test_standby_tcxo_selects_xosc() {
-    // With a TCXO, standby must select XOSC to keep the TCXO powered.
+    // A programmed TCXO keeps standby in XOSC.
     let mut reference = reference();
     reference.set_standby(sx126x_standby_cfgs_e::SX126X_STANDBY_CFG_XOSC);
     let mut sx1261 = get_sx126x_with_tcxo();
+    sx1261.tcxo_active = true;
     sx1261.set_standby().await.unwrap();
     assert_eq!(sx1261.take_spi(), reference.inner);
 }

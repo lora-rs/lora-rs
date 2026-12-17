@@ -68,6 +68,8 @@ pub struct Config<C: Sx126xVariant + Sized> {
 pub struct Sx126x<SPI, IV, C: Sx126xVariant + Sized> {
     intf: SpiInterface<SPI, IV>,
     config: Config<C>,
+    /// True once SetTCXOMode has programmed the TCXO.
+    tcxo_active: bool,
 }
 
 impl<SPI, IV, C> Sx126x<SPI, IV, C>
@@ -79,7 +81,11 @@ where
     /// Create an instance of the RadioKind implementation for the LoRa chip kind and board type
     pub fn new(spi: SPI, iv: IV, config: Config<C>) -> Self {
         let intf = SpiInterface::new(spi, iv);
-        Self { intf, config }
+        Self {
+            intf,
+            config,
+            tcxo_active: false,
+        }
     }
 
     // Utility functions
@@ -280,6 +286,7 @@ where
                 Self::timeout_3(timeout),
             ];
             self.intf.write(&op_code_and_tcxo_control, false).await?;
+            self.tcxo_active = true;
             // Re-run calibration now that chip knows that it's running from TCXO
             self.intf
                 .write(&[OpCode::Calibrate.value(), 0b0111_1111], false)
@@ -373,6 +380,7 @@ where
     }
 
     async fn reset(&mut self, delay: &mut impl DelayNs) -> Result<(), RadioError> {
+        self.tcxo_active = false;
         self.intf.iv.reset(delay).await
     }
 
@@ -389,8 +397,8 @@ where
     }
 
     async fn set_standby(&mut self) -> Result<(), RadioError> {
-        // XOSC standby keeps the TCXO powered for timed Tx/Rx.
-        let standby_mode = if self.config.tcxo_ctrl.is_some() {
+        // XOSC standby keeps a programmed TCXO powered.
+        let standby_mode = if self.config.tcxo_ctrl.is_some() && self.tcxo_active {
             StandbyMode::XOSC
         } else {
             StandbyMode::RC
@@ -410,6 +418,10 @@ where
         let op_code_and_sleep_params = [OpCode::SetSleep.value(), sleep_params.value()];
         self.intf.write(&op_code_and_sleep_params, true).await?;
         delay.delay_ms(2).await;
+        // Cold sleep drops the TCXO programming.
+        if !warm_start_if_possible {
+            self.tcxo_active = false;
+        }
 
         Ok(())
     }
@@ -554,7 +566,15 @@ where
         }
 
         let op_code_and_cal_freq = [OpCode::CalibrateImage.value(), cal_freq[0], cal_freq[1]];
-        self.intf.write(&op_code_and_cal_freq, false).await
+        self.intf.write(&op_code_and_cal_freq, false).await?;
+        // Calibration ends in STDBY_RC, so re-power the TCXO.
+        if self.config.tcxo_ctrl.is_some() && self.tcxo_active {
+            self.intf.iv.wait_on_busy().await?;
+            self.intf
+                .write(&[OpCode::SetStandby.value(), StandbyMode::XOSC.value()], false)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn set_channel(&mut self, frequency_in_hz: u32) -> Result<(), RadioError> {
