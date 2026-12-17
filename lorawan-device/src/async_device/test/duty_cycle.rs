@@ -89,3 +89,45 @@ async fn eu868_sf12_class_c_ack_is_dropped_when_the_silence_outlasts_the_deadlin
         r.uplinks().iter().any(|u| util::decrypt_uplink(&mut u.clone()).fhdr().fctrl().ack());
     assert!(!answered, "the immediate ack must be dropped when the silence outlasts the deadline");
 }
+
+/// A class C device at SF12 that has received `DutyCycleReq` with the
+/// given MaxDutyCycle.
+#[cfg(feature = "class-c")]
+async fn sf12_class_c_under_max_duty_cycle(n: u8) -> Net {
+    let (radio, timer, mut device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    // EU868 DR0 is SF12BW125, the slowest datarate.
+    device.mac.configuration.data_rate = DR::_0;
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+    let payload = format!("04{:02x}", n);
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac(&payload))).await;
+    r.expect_downlink_received();
+    net
+}
+
+/// With the uplink ADR bit unset the class C answer deadline is
+/// `CLASS_C_RESP_TIMEOUT`, whatever NbTrans is (L2 1.0.4, class C
+/// "confirmed downlink" rules). At MaxDutyCycle 3 an SF12 uplink owes
+/// about 9 s of silence, more than the 8 s deadline, so the ack is dropped.
+#[tokio::test]
+#[cfg(feature = "class-c")]
+#[should_panic(expected = "the ack must be dropped")]
+async fn eu868_sf12_class_c_ack_deadline_ignores_nb_trans_without_adr() {
+    let mut net = sf12_class_c_under_max_duty_cycle(3).await;
+    net.device().set_adr(false);
+    net.device().mac.configuration.nb_trans = 3;
+
+    let action = ExchangeAction::none().rxc_after(0, Pkt::app(3, &[1, 2, 3]).confirmed());
+    let r = net.exchange(&[1, 2, 3], 3, false, action).await;
+    r.expect_rx_complete();
+    let acks = r
+        .uplinks()
+        .iter()
+        .filter(|u| util::decrypt_uplink(&mut (*u).clone()).fhdr().fctrl().ack())
+        .count();
+    assert_eq!(
+        acks, 0,
+        "the ack must be dropped: the silence owed is longer than CLASS_C_RESP_TIMEOUT"
+    );
+}
