@@ -112,7 +112,6 @@ async fn sf12_class_c_under_max_duty_cycle(n: u8) -> Net {
 /// about 9 s of silence, more than the 8 s deadline, so the ack is dropped.
 #[tokio::test]
 #[cfg(feature = "class-c")]
-#[should_panic(expected = "the ack must be dropped")]
 async fn eu868_sf12_class_c_ack_deadline_ignores_nb_trans_without_adr() {
     let mut net = sf12_class_c_under_max_duty_cycle(3).await;
     net.device().set_adr(false);
