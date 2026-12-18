@@ -195,3 +195,25 @@ async fn a_class_c_ack_held_back_by_a_full_band_is_not_sent_late() {
     let dl = decrypt_uplink(&mut uplink);
     assert!(!dl.fhdr().fctrl().ack(), "the ack went out an hour after the confirmed downlink");
 }
+
+#[cfg(feature = "class-c")]
+#[tokio::test]
+#[should_panic(expected = "stale ACK a minute later")]
+async fn class_c_ack_near_band_rollover_does_not_leak_into_a_late_uplink() {
+    let (radio, timer, mut device) = util::session_with_region(EU868::new_eu868().into());
+    device.enable_class_c();
+    exhaust_the_default_band(&mut device);
+    let mut net = Net::new(radio, timer, device).await;
+
+    // Use the last available airtime, then receive a confirmed downlink
+    // five seconds before the band reopens, within the eight-second budget.
+    net.exchange(&[4, 5, 6], 3, false, ExchangeAction::none()).await.expect_rx_complete();
+    net.timer().advance_ms(3_595_000);
+    net.listen(vec![Pkt::app(3, &[1, 2, 3]).confirmed()]).await.expect_downlink_received();
+
+    net.timer().advance_ms(60_000);
+    let r = net.exchange(&[7, 8, 9], 3, false, ExchangeAction::none()).await;
+    r.expect_rx_complete();
+    let mut uplink = r.uplink(0).clone();
+    assert!(!decrypt_uplink(&mut uplink).fhdr().fctrl().ack(), "stale ACK a minute later");
+}
