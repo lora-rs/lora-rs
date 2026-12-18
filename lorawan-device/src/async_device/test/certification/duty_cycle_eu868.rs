@@ -198,7 +198,6 @@ async fn a_class_c_ack_held_back_by_a_full_band_is_not_sent_late() {
 
 #[cfg(feature = "class-c")]
 #[tokio::test]
-#[should_panic(expected = "stale ACK a minute later")]
 async fn class_c_ack_near_band_rollover_does_not_leak_into_a_late_uplink() {
     let (radio, timer, mut device) = util::session_with_region(EU868::new_eu868().into());
     device.enable_class_c();

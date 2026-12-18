@@ -264,7 +264,6 @@ async fn dropping_a_class_c_ack_preserves_clockless_duty_cycle_silence() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "silence waits in ms")]
 async fn clockless_class_c_ack_repetitions_respect_the_deadline() {
     let mut net = util::setup_with_session_class_c_without_clock().await;
     net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("0404")))

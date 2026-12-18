@@ -125,9 +125,10 @@ impl<'de> Deserialize<'de> for Uplink {
                     pending_data.0
                 };
 
-                // An immediate acknowledgement is transient: on restore it degrades
-                // to the regular path, where the next uplink carries the ACK bit.
-                Ok(Uplink { pending, confirmed, immediate: false })
+                // A restored confirmation is no longer immediate: the next
+                // regular uplink carries the ACK bit and the answer budget
+                // resets with it.
+                Ok(Uplink { pending, confirmed, immediate: false, answer: None })
             }
         }
 
