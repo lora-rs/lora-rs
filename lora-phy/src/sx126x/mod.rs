@@ -291,7 +291,6 @@ where
             self.intf
                 .write(&[OpCode::Calibrate.value(), 0b0111_1111], false)
                 .await?;
-            self.intf.iv.wait_on_busy().await?;
             // Fall back to XOSC after Tx/Rx so the TCXO stays powered.
             let rx_tx_fallback = [OpCode::SetTxFallbackMode.value(), FallbackMode::StandbyXosc.value()];
             self.intf.write(&rx_tx_fallback, false).await?;
@@ -569,7 +568,6 @@ where
         self.intf.write(&op_code_and_cal_freq, false).await?;
         // Calibration ends in STDBY_RC, so re-power the TCXO.
         if self.config.tcxo_ctrl.is_some() && self.tcxo_active {
-            self.intf.iv.wait_on_busy().await?;
             self.intf
                 .write(&[OpCode::SetStandby.value(), StandbyMode::XOSC.value()], false)
                 .await?;
