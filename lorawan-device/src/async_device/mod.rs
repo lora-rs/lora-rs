@@ -973,6 +973,11 @@ where
                             response = Some(r);
                         }
                     }
+                    // Left Class C: stop the RXC listen, keep the timing.
+                    if !self.class_c() {
+                        timeout_fut.await;
+                        return Ok(response);
+                    }
                     maybe_timeout_fut = Some(timeout_fut);
                 }
                 RxcWindowResponse::Timeout(_) => return Ok(response),
@@ -1036,6 +1041,11 @@ where
                         // it supersedes the retransmission cycle.
                         if self.mac.has_pending_immediate_ack() {
                             return Ok(Some(mac::Response::RxComplete));
+                        }
+                        // Left Class C: stop the RXC listen, keep the timing.
+                        if !self.class_c() {
+                            timeout_fut.await;
+                            break;
                         }
                         maybe_timeout_fut = Some(timeout_fut);
                     }
