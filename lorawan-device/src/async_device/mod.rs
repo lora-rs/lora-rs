@@ -139,6 +139,9 @@ pub enum JoinResponse {
 pub enum ListenResponse {
     SessionExpired,
     DownlinkReceived(FcntDown),
+    /// The device class changed.
+    #[cfg(all(feature = "certification", feature = "class-c"))]
+    ClassChanged(DeviceClass),
     #[cfg(feature = "multicast")]
     Multicast(MulticastResponse),
 }
@@ -1303,6 +1306,12 @@ where
                         return Ok(ListenResponse::SessionExpired);
                     }
                 }
+            }
+            // The device left Class C: end the listen so the application
+            // regains control in the new class.
+            #[cfg(feature = "certification")]
+            if !self.class_c() {
+                return Ok(ListenResponse::ClassChanged(self.device_class));
             }
             let Some(response) = response else {
                 continue;
