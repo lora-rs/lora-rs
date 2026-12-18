@@ -143,3 +143,21 @@ async fn eu868_switch_class_req_unsupported_keeps_the_current_class() {
         "an RFU class must keep the current class"
     );
 }
+
+#[cfg(feature = "class-c")]
+#[tokio::test]
+async fn eu868_switch_to_class_a_in_rxc_ends_the_listen() {
+    let (radio, timer, mut device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+    net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await.expect_rx_complete();
+
+    // A confirmed SwitchClassReq(A) needs an ACK. The application must
+    // regain control without waiting for another Class C downlink.
+    let r = net.listen(vec![Pkt::cp_cmd("0300").confirmed()]).await;
+    assert_eq!(net.device().device_class(), DeviceClass::A);
+    assert_eq!(r.uplinks().len(), 1);
+    let mut uplink = r.uplink(0).clone();
+    assert!(util::decrypt_uplink(&mut uplink).fhdr().fctrl().ack());
+}
