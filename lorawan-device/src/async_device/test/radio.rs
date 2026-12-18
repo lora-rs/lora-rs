@@ -14,17 +14,20 @@ impl TestRadio {
         let (tx, rx) = mpsc::channel(2);
         let uplinks = Arc::new(Mutex::new(std::vec::Vec::new()));
         let window_configs = Arc::new(Mutex::new(std::vec::Vec::new()));
+        let low_power = Arc::new(AtomicUsize::new(0));
         (
             RadioChannel {
                 tx,
                 uplinks: uplinks.clone(),
                 window_configs: window_configs.clone(),
+                low_power: low_power.clone(),
                 pending: pending.clone(),
             },
             Self {
                 rx,
                 uplinks,
                 window_configs,
+                low_power,
                 current_config: None,
                 pending,
                 snr: 0,
@@ -73,6 +76,8 @@ pub struct TestRadio {
     uplinks: Arc<Mutex<std::vec::Vec<Uplink>>>,
     /// The configuration of every single-shot receive (one per RX window).
     window_configs: Arc<Mutex<std::vec::Vec<RxConfig>>>,
+    /// Low-power transition count, shared with the channel.
+    low_power: Arc<AtomicUsize>,
     rx: mpsc::Receiver<Msg>,
     pending: Arc<AtomicUsize>,
     snr: i8,
@@ -130,6 +135,11 @@ impl PhyRxTx for TestRadio {
             Msg::PhyError(e) => Err(e),
         }
     }
+    async fn low_power(&mut self) -> Result<(), Self::PhyError> {
+        // Allow tests observe calls.
+        self.low_power.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
 }
 
 impl Timings for TestRadio {
@@ -142,6 +152,7 @@ impl Timings for TestRadio {
 pub struct RadioChannel {
     uplinks: Arc<Mutex<std::vec::Vec<Uplink>>>,
     window_configs: Arc<Mutex<std::vec::Vec<RxConfig>>>,
+    low_power: Arc<AtomicUsize>,
     tx: mpsc::Sender<Msg>,
     pending: Arc<AtomicUsize>,
 }
@@ -173,6 +184,11 @@ impl RadioChannel {
     /// in order.
     pub async fn take_window_configs(&self) -> std::vec::Vec<RxConfig> {
         self.window_configs.lock().await.drain(..).collect()
+    }
+
+    /// Take the number of low-power transitions since the last call.
+    pub fn take_low_power_calls(&self) -> usize {
+        self.low_power.swap(0, Ordering::SeqCst)
     }
 
     /// Wait until every injected frame has been consumed by the device.

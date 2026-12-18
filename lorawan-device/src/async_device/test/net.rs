@@ -202,6 +202,7 @@ where
             uplinks: self.radio.take_uplinks().await,
             fcnt_down,
             window_configs: self.radio.take_window_configs().await,
+            low_power_calls: self.radio.take_low_power_calls(),
         }
     }
 
@@ -291,9 +292,10 @@ where
         }
         let uplinks = self.radio.take_uplinks().await;
         let window_configs = self.radio.take_window_configs().await;
+        let low_power_calls = self.radio.take_low_power_calls();
         assert!(window_configs.len() <= window, "unexpected extra RX window configurations");
         self.device = Some(device);
-        Outcome { response, uplinks, fcnt_down, window_configs }
+        Outcome { response, uplinks, fcnt_down, window_configs, low_power_calls }
     }
 
     /// Build `pkt` with the network's counter and hand it to the radio.
@@ -626,6 +628,8 @@ pub struct Outcome<R> {
     fcnt_down: Option<u32>,
     /// The radio configuration of every RX window, in order.
     window_configs: Vec<RxConfig>,
+    /// Low-power transitions the radio made during the operation.
+    low_power_calls: usize,
 }
 
 pub type ExchangeResult = Outcome<Result<SendResponse, Error<&'static str>>>;
@@ -656,6 +660,11 @@ impl<R> Outcome<R> {
     /// The number of RX windows the device opened.
     pub fn windows(&self) -> usize {
         self.window_configs.len()
+    }
+
+    /// The number of low-power transitions the radio made.
+    pub fn low_power_calls(&self) -> usize {
+        self.low_power_calls
     }
 
     /// The radio configuration the device used for `window` (numbered from

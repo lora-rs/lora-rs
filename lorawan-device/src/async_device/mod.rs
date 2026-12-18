@@ -1318,9 +1318,11 @@ where
                 }
             }
             // The device left Class C: end the listen so the application
-            // regains control in the new class.
+            // regains control in the new class. An unconfirmed command
+            // has no ACK cycle to power the radio down, so leave RXC.
             #[cfg(feature = "certification")]
             if !self.class_c() {
+                self.radio.low_power().await.map_err(Error::Radio)?;
                 return Ok(ListenResponse::ClassChanged(self.device_class));
             }
             let Some(response) = response else {
