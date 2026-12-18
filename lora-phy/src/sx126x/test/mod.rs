@@ -60,6 +60,72 @@ async fn test_standby_tcxo_selects_xosc() {
     assert_eq!(sx1261.take_spi(), reference.inner);
 }
 
+/// Validate the standby-mode fix.
+/// - On startup and cold wake: assert RC before TCXO setup and XOSC after
+///   CalibrateImage.
+/// - On warm wake: assert XOSC without reprogramming the TCXO.
+#[tokio::test]
+async fn test_tcxo_standby_ordering() {
+    use crate::sx126x::radio_kind_params::{OpCode, StandbyMode};
+    let (sb, tcxo, cal) = (
+        OpCode::SetStandby.value(),
+        OpCode::SetTCXOMode.value(),
+        OpCode::CalibrateImage.value(),
+    );
+    let rc = (sb, StandbyMode::RC.value());
+    let xosc = (sb, StandbyMode::XOSC.value());
+    let programmed = (tcxo, 0x01); // SetTCXOMode(Ctrl1V7)
+    let calibrated = (cal, 0xE1); // band byte for TEST_FREQ_HZ
+
+    // Drain the radio's fixture, keeping the standby-relevant commands
+    // as (opcode, argument) pairs.
+    let cmds = |radio: &mut Sx126x<fixtures::TestFixture, fixtures::DummyVariant, Sx1261>| {
+        let mut cmds = std::vec::Vec::new();
+        for op in std::mem::take(&mut radio.spi_mut().ops) {
+            if let fixtures::Ops::Write(w) = op
+                && [sb, tcxo, cal].contains(&w[0])
+            {
+                cmds.push((w[0], w.get(1).copied().unwrap_or(0)));
+            }
+        }
+        cmds
+    };
+
+    let mut lora = LoRa::new(get_sx126x_with_tcxo(), true, Delayer).await.unwrap();
+    let mdltn_params = modulation(&mut lora);
+    let mut tx_pkt_params = lora
+        .create_tx_packet_params(8, false, true, false, &mdltn_params)
+        .unwrap();
+
+    // Startup: standby stays RC until the TCXO has been programmed...
+    assert_eq!(cmds(&mut lora.radio_kind), [rc, programmed], "startup");
+
+    // ...and the first Tx prep re-enters XOSC right after CalibrateImage.
+    lora.prepare_for_tx(&mdltn_params, &mut tx_pkt_params, 10, b"startup")
+        .await
+        .unwrap();
+    assert_eq!(cmds(&mut lora.radio_kind), [calibrated, xosc], "first Tx prep");
+
+    // A cold sleep drops the TCXO programming and the wake replays the sequence.
+    lora.sleep(false).await.unwrap();
+    lora.prepare_for_tx(&mdltn_params, &mut tx_pkt_params, 10, b"wake")
+        .await
+        .unwrap();
+    assert_eq!(
+        cmds(&mut lora.radio_kind),
+        [rc, programmed, calibrated, xosc],
+        "cold wake"
+    );
+
+    // A warm wake keeps the TCXO powered through the retention list:
+    // straight back to XOSC, no reprogramming.
+    lora.sleep(true).await.unwrap();
+    lora.prepare_for_tx(&mdltn_params, &mut tx_pkt_params, 10, b"warm")
+        .await
+        .unwrap();
+    assert_eq!(cmds(&mut lora.radio_kind), [xosc], "warm wake");
+}
+
 #[tokio::test]
 async fn test_set_channel() {
     for freq in [433_000_000u32, 868_100_000, TEST_FREQ_HZ] {
