@@ -161,3 +161,23 @@ async fn eu868_switch_to_class_a_in_rxc_ends_the_listen() {
     let mut uplink = r.uplink(0).clone();
     assert!(util::decrypt_uplink(&mut uplink).fhdr().fctrl().ack());
 }
+
+/// An unconfirmed SwitchClassReq(A) has no ACK cycle to power the radio
+/// down, so the listen must leave it in low power, not in RXC.
+#[cfg(feature = "class-c")]
+#[tokio::test]
+async fn eu868_unconfirmed_switch_to_class_a_in_rxc_powers_the_radio_down() {
+    let (radio, timer, mut device) =
+        util::session_with_region(crate::region::EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+    net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await.expect_rx_complete();
+
+    let r = net.listen(vec![Pkt::cp_cmd("0300")]).await;
+    assert!(matches!(
+        r.response(),
+        Ok(crate::async_device::ListenResponse::ClassChanged(DeviceClass::A))
+    ));
+    assert!(r.uplinks().is_empty(), "an unconfirmed command owes no ACK");
+    assert_eq!(r.low_power_calls(), 1, "the radio leaves RXC for low power");
+}
