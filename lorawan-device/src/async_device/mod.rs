@@ -680,8 +680,22 @@ where
             ack_deadline = Some(now.saturating_add(u64::from(self.mac.class_c_answer_budget_ms())));
         }
         loop {
-            // Read before `send`, which clears the debt (see `silence_wait_ms`).
+            // Decided before `send`: send charges the debt even when it
+            // refuses, and dropping the ack afterwards would lose it.
             let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
+            if self.mac.has_pending_immediate_ack()
+                && silence_ms > self.mac.class_c_answer_budget_ms()
+            {
+                // The owed silence outlasts the answer deadline, so treat
+                // the downlink as acknowledged rather than reply late.
+                debug!(
+                    "dropping the class C ack: {} ms of silence against a {} ms budget",
+                    silence_ms,
+                    self.mac.class_c_answer_budget_ms()
+                );
+                self.mac.drop_pending_immediate_ack();
+                return Ok(ForcedUplink::Deferred);
+            }
             match self.mac.send::<G, N>(
                 &mut self.rng,
                 &mut self.radio_buffer,
@@ -692,20 +706,6 @@ where
                     return Ok(ForcedUplink::Ready(tx_config, rx_windows, ack_deadline));
                 }
                 Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
-                    if self.mac.has_pending_immediate_ack()
-                        && silence_ms > self.mac.class_c_answer_budget_ms()
-                    {
-                        // The owed silence outlasts the answer deadline,
-                        // so treat the downlink as acknowledged rather
-                        // than reply late.
-                        debug!(
-                            "dropping the class C ack: {} ms of silence against a {} ms budget",
-                            silence_ms,
-                            self.mac.class_c_answer_budget_ms()
-                        );
-                        self.mac.drop_pending_immediate_ack();
-                        return Ok(ForcedUplink::Deferred);
-                    }
                     if silence_ms > 0 {
                         // Wait out the owed silence, not the band.
                         if let Some(response) = self.retransmit_wait(silence_ms).await? {

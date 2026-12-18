@@ -247,7 +247,6 @@ async fn test_class_c_rxc_answer_is_dropped_when_the_deadline_would_pass() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "assertion `left == right` failed")]
 async fn dropping_a_class_c_ack_preserves_clockless_duty_cycle_silence() {
     let mut net = util::setup_with_session_class_c_without_clock().await;
     net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::mac("040a")))
