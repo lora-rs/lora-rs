@@ -554,6 +554,33 @@ impl Mac {
                 if session.uplink.confirms_downlink() && session.uplink.immediate_ack())
     }
 
+    /// How long the network waits for an answer to a class C confirmed
+    /// downlink.
+    ///
+    /// - With the ADR bit set: `CLASS_C_RESP_TIMEOUT` scaled by NbTrans
+    ///   plus a receive delay per retry.
+    /// - With the ADR bit unset: `CLASS_C_RESP_TIMEOUT`.
+    pub(crate) fn class_c_answer_budget_ms(&self) -> u32 {
+        let (nb_trans, adr) = match &self.state {
+            State::Joined(_) => (self.configuration.nb_trans, self.configuration.adr_enabled),
+            _ => (1, false),
+        };
+        if !adr {
+            return region::constants::CLASS_C_RESP_TIMEOUT;
+        }
+        region::constants::CLASS_C_RESP_TIMEOUT.saturating_mul(u32::from(nb_trans))
+            + region::constants::RECEIVE_DELAY2.saturating_mul(nb_trans.saturating_sub(1) as u32)
+    }
+
+    /// Discharge a pending confirmation without answering it.
+    /// Network treats a device that cannot transmit within
+    /// the class C deadline as if it had acknowledged.
+    pub(crate) fn drop_pending_immediate_ack(&mut self) {
+        if let State::Joined(session) = &mut self.state {
+            session.uplink.clear_downlink_confirmation();
+        }
+    }
+
     /// Prepare a data uplink frame for `send_data` into `buf`. Consumes the next
     /// FCntUp and returns it with whether the application payload was dropped.
     fn prepare_frame<const N: usize>(

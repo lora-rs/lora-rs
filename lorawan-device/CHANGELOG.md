@@ -90,9 +90,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   window. Channel selection skips exhausted bands. The budgets are only
   enforced when the timer provides a clock
 - Implement network-enforced duty-cycle support managed via `DutyCycleReq`
-- `async_device` waits out an owed duty-cycle silence for device-internal
-  transmissions (package answers, immediate acks) instead of leaving them
-  pending
+- `async_device` waits out an owed duty-cycle silence instead of leaving a
+  transmission pending, for device-internal answers (package answers,
+  immediate acks) and for each NbTrans repetition of an application uplink.
+  A class C immediate ack is dropped rather than sent when the owed silence
+  would outlast the answer deadline
 
 ## [v0.12.1]
 
