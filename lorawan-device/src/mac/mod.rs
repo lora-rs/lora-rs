@@ -581,6 +581,56 @@ impl Mac {
         }
     }
 
+    /// Start the answer budget of the pending immediate ack.
+    pub(crate) fn start_class_c_answer(&mut self, now_ms: Option<u64>) {
+        if let State::Joined(session) = &mut self.state {
+            session.uplink.start_answer(now_ms);
+        }
+    }
+
+    /// Charge time spent answering the pending ack.
+    pub(crate) fn account_class_c_answer_time(&mut self, ms: u32) {
+        if let State::Joined(session) = &mut self.state {
+            session.uplink.account_answer_time(ms);
+        }
+    }
+
+    /// Time accumulated answering the pending ack. It stands in for the
+    /// monotonic clock when the timer has none.
+    pub(crate) fn class_c_answer_elapsed_ms(&self) -> u64 {
+        match &self.state {
+            State::Joined(session) => session.uplink.answer_elapsed_ms(),
+            _ => 0,
+        }
+    }
+
+    /// The deadline of the pending answer, `None` before its budget starts.
+    pub(crate) fn class_c_answer_deadline_ms(&self) -> Option<u64> {
+        match &self.state {
+            State::Joined(session) => {
+                session.uplink.answer_deadline(self.class_c_answer_budget_ms())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether answering the pending ack, `additional_ms` included, has run
+    /// past its budget.
+    pub(crate) fn class_c_answer_over_budget(
+        &self,
+        now_ms: Option<u64>,
+        additional_ms: u32,
+    ) -> bool {
+        match &self.state {
+            State::Joined(session) => session.uplink.answer_over_budget(
+                now_ms,
+                additional_ms,
+                self.class_c_answer_budget_ms(),
+            ),
+            _ => false,
+        }
+    }
+
     /// Prepare a data uplink frame for `send_data` into `buf`. Consumes the next
     /// FCntUp and returns it with whether the application payload was dropped.
     fn prepare_frame<const N: usize>(

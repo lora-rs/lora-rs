@@ -644,6 +644,13 @@ where
         fport: u8,
         confirmed: bool,
     ) -> Result<SendResponse, Error<R::PhyError>> {
+        // A past-budget immediate ack is dropped, not carried by a later uplink.
+        if self.mac.has_pending_immediate_ack()
+            && self.mac.class_c_answer_over_budget(self.timer.now_ms().await, 0)
+        {
+            debug!("dropping the class C ack: the answer budget is spent");
+            self.mac.drop_pending_immediate_ack();
+        }
         // Prepare transmission buffer
         let (tx_config, rx_windows, _fcnt_up) = match self.mac.send::<G, N>(
             &mut self.rng,
@@ -676,21 +683,21 @@ where
     async fn send_pending_answer(&mut self) -> Result<ForcedUplink, Error<R::PhyError>> {
         let empty = SendData { data: &[], fport: 0, confirmed: false };
         // The answer deadline runs from the confirmed downlink being answered.
+        // The budget lives with the pending ack, so a deferral cannot restart it.
         let mut ack_deadline: Option<u64> = None;
-        if self.mac.has_pending_immediate_ack()
-            && let Some(now) = self.timer.now_ms().await
-        {
-            ack_deadline = Some(now.saturating_add(u64::from(self.mac.class_c_answer_budget_ms())));
+        if self.mac.has_pending_immediate_ack() {
+            self.mac.start_class_c_answer(self.timer.now_ms().await);
+            ack_deadline = self.mac.class_c_answer_deadline_ms();
         }
         loop {
             // Decided before `send`: send charges the debt even when it
             // refuses, and dropping the ack afterwards would lose it.
-            let silence_ms = self.mac.duty_cycle_silence_ms(self.timer.now_ms().await);
+            let now = self.timer.now_ms().await;
+            let silence_ms = self.mac.duty_cycle_silence_ms(now);
             if self.mac.has_pending_immediate_ack()
-                && silence_ms > self.mac.class_c_answer_budget_ms()
+                && self.mac.class_c_answer_over_budget(now, silence_ms)
             {
-                // The owed silence outlasts the answer deadline, so treat
-                // the downlink as acknowledged rather than reply late.
+                // Answering overruns the budget: the downlink is acknowledged.
                 debug!(
                     "dropping the class C ack: {} ms of silence against a {} ms budget",
                     silence_ms,
@@ -699,12 +706,7 @@ where
                 self.mac.drop_pending_immediate_ack();
                 return Ok(ForcedUplink::Deferred);
             }
-            match self.mac.send::<G, N>(
-                &mut self.rng,
-                &mut self.radio_buffer,
-                &empty,
-                self.timer.now_ms().await,
-            ) {
+            match self.mac.send::<G, N>(&mut self.rng, &mut self.radio_buffer, &empty, now) {
                 Ok((tx_config, rx_windows, _fcnt_up)) => {
                     return Ok(ForcedUplink::Ready(tx_config, rx_windows, ack_deadline));
                 }
@@ -815,10 +817,12 @@ where
                 let now = self.timer.now_ms().await;
                 if let Some(silence_ms) = self.mac.duty_cycle_silence_wait_ms(now) {
                     // End the repetitions if the next copy would miss the answer deadline.
-                    if let (Some(now), Some(deadline)) = (now, ack_deadline)
-                        && now.saturating_add(u64::from(silence_ms)) > deadline
-                    {
-                        break self.mac.end_retransmissions();
+                    // Clockless, the elapsed answer time stands in for `now`.
+                    if let Some(deadline) = ack_deadline {
+                        let now = now.unwrap_or(self.mac.class_c_answer_elapsed_ms());
+                        if now.saturating_add(u64::from(silence_ms)) > deadline {
+                            break self.mac.end_retransmissions();
+                        }
                     }
                     if let Some(response) = self.retransmit_wait(silence_ms).await? {
                         break response;
@@ -1040,6 +1044,8 @@ where
         &mut self,
         timeout_ms: u32,
     ) -> Result<Option<mac::Response>, Error<R::PhyError>> {
+        // Waiting to answer counts against the budget.
+        self.mac.account_class_c_answer_time(timeout_ms);
         #[cfg(feature = "class-c")]
         if self.class_c() {
             use futures::pin_mut;
