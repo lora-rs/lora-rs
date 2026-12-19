@@ -302,6 +302,24 @@ fn uplink_is_confirmed(uplink: &crate::test_util::Uplink) -> bool {
     data.is_confirmed()
 }
 
+/// The network waits for the first data uplink.
+/// An application may go straight from join() to listening in RXC.
+#[tokio::test]
+async fn class_c_join_sends_a_confirmed_uplink_without_application_data() {
+    let (radio, timer, mut device) = util::setup();
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_joined();
+    util::assert_join_request(r.uplink(0));
+    let first_data = r
+        .uplinks()
+        .get(1)
+        .expect("Class C join returned without sending a data uplink after Join-Accept");
+    assert!(uplink_is_confirmed(first_data), "the first data uplink must be confirmed");
+}
+
 /// After joining with Class C enabled, the device's uplinks are confirmed
 /// even though the application asks for unconfirmed, and stay confirmed
 /// until the network sends its first downlink.
