@@ -50,6 +50,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   - Handle `SwitchClassReq`
 - Add `Device::device_class()`, reporting the device class as
   `lorawan::types::DeviceClass` (Class A, B, or C). Defaults to Class A.
+- class-c: after a join with Class C enabled, uplinks go out confirmed until
+  the network's first downlink arrives, completing the join automatically.
+  Previously the application had to send repeated confirmed uplinks itself
 - Add `device.take_payload_dropped()` which signals the application to handle
   cases where pending MAC answers do not fit in FOpts, are sent automatically
   in FPort 0, and the application payload is dropped
