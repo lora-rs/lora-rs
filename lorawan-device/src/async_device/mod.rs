@@ -564,8 +564,8 @@ where
     ///
     /// Repeatedly calling join using OTAA will result in a new LoRaWAN session to be created.
     ///
-    /// A Class C enabled device completes its join automatically: its uplinks
-    /// are sent confirmed until the network's first downlink arrives.
+    /// A Class C enabled device completes its join automatically: its
+    /// uplinks stay confirmed until the network's first downlink arrives.
     pub async fn join(&mut self, join_mode: &JoinMode) -> Result<JoinResponse, Error<R::PhyError>> {
         match join_mode {
             JoinMode::OTAA { deveui, appeui, appkey } => {
@@ -598,6 +598,7 @@ where
                         // A Class C device completes its join with confirmed
                         // uplinks until the network's first downlink.
                         self.mac.arm_class_c_join_completion();
+                        self.send_join_completion_uplink().await;
                     }
                 }
                 Ok(response.into())
@@ -665,6 +666,31 @@ where
             mac::Response::NoUpdate => SendResponse::RxComplete,
             response => response.into(),
         })
+    }
+
+    /// The network waits for the first uplink before it sends a
+    /// downlink. The first completion uplink goes out now: an empty
+    /// confirmed frame whose MIC proves the session keys.
+    #[cfg(feature = "class-c")]
+    async fn send_join_completion_uplink(&mut self) {
+        let empty = SendData { data: &[], fport: 0, confirmed: true };
+        let (tx_config, rx_windows, _) = match self.mac.send::<G, N>(
+            &mut self.rng,
+            &mut self.radio_buffer,
+            &empty,
+            self.timer.now_ms().await,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                debug!("Class C join completion uplink not prepared: {:?}", error);
+                return;
+            }
+        };
+        self.retransmit_buffer.clear();
+        self.retransmit_buffer.extend_from_slice(self.radio_buffer.as_ref_for_read()).unwrap();
+        if self.run_uplink_cycle(tx_config, rx_windows).await.is_err() {
+            debug!("Class C join completion uplink failed");
+        }
     }
 
     /// Send a pending staged answer or immediate ack as a forced uplink,
