@@ -288,5 +288,5 @@ async fn staged_answer_waits_out_the_silence() {
     assert_eq!(delays, vec![u64::from(due)], "unexpected waits: {delays:?}");
 
     // The answer is a regular uplink: it incurs its own silence.
-    assert!(net.device().duty_cycle_silence_ms().await > 0);
+    assert!(net.device().duty_cycle_silence_due_ms().await > 0);
 }

@@ -241,7 +241,7 @@ async fn test_class_c_rxc_answer_is_dropped_when_the_deadline_would_pass() {
         !answered,
         "an answer past the class C deadline must be dropped, not sent late; \
          silence owed {}, uplinks sent {}",
-        net.device().duty_cycle_silence_ms().await,
+        net.device().duty_cycle_silence_due_ms().await,
         r.uplinks().len()
     );
 }
@@ -255,12 +255,12 @@ async fn dropping_a_class_c_ack_preserves_clockless_duty_cycle_silence() {
     net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await.expect_rx_complete();
 
     // Dropping the ACK does not pay the silence owed by the preceding uplink.
-    let owed = net.device().duty_cycle_silence_ms().await;
+    let owed = net.device().duty_cycle_silence_due_ms().await;
     assert!(owed > 8_000);
     let r = net.listen(vec![class_c_downlink().confirmed()]).await;
     r.expect_downlink_received();
     assert!(r.uplinks().is_empty());
-    assert_eq!(net.device().duty_cycle_silence_ms().await, owed);
+    assert_eq!(net.device().duty_cycle_silence_due_ms().await, owed);
 }
 
 #[tokio::test]
@@ -288,7 +288,7 @@ async fn clockless_class_c_ack_repetitions_respect_the_deadline() {
     let toa_ms =
         crate::mac::frame_airtime_ms(&ack.tx_config().rf.modulation, ack.data().len() as u8);
     assert_eq!(
-        net.device().duty_cycle_silence_ms().await,
+        net.device().duty_cycle_silence_due_ms().await,
         toa_ms * 15,
         "stopping retries must preserve the silence owed by the first ACK"
     );
