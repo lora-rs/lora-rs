@@ -281,4 +281,15 @@ async fn clockless_class_c_ack_repetitions_respect_the_deadline() {
     let delays = util::armed_delays(net.timer()).await;
     assert_eq!(r.uplinks().len(), 1, "silence waits in ms: {:?}", &delays[before..]);
     assert!(util::decrypt_uplink(&mut r.uplink(0).clone()).fhdr().fctrl().ack());
+
+    // The first ACK went on air. Skipping the retry leaves its silence
+    // outstanding: MaxDutyCycle 4 requires 15 times the ACK airtime.
+    let ack = r.uplink(0);
+    let toa_ms =
+        crate::mac::frame_airtime_ms(&ack.tx_config().rf.modulation, ack.data().len() as u8);
+    assert_eq!(
+        net.device().duty_cycle_silence_ms().await,
+        toa_ms * 15,
+        "stopping retries must preserve the silence owed by the first ACK"
+    );
 }
