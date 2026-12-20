@@ -690,7 +690,7 @@ where
             // Decided before `send`: send charges the debt even when it
             // refuses, and dropping the ack afterwards would lose it.
             let now = self.timer.now_ms().await;
-            let silence_ms = self.mac.duty_cycle_silence_ms(now);
+            let silence_ms = self.mac.duty_cycle_silence_due_ms(now);
             if self.mac.has_pending_immediate_ack()
                 && self.mac.class_c_answer_over_budget(now, silence_ms)
             {
@@ -808,11 +808,13 @@ where
                         break response;
                     }
                 }
-                // A repetition is a transmission like any other: it must not
-                // go on air while the silence owed by its predecessor is
-                // still due. Each repetition owes only its own silence.
+                // A repetition must wait out the silence owed by the
+                // transmission before it.
+                // Only the wait pays the debt, so a retry cancelled by the
+                // deadline leaves the debt for the next uplink.
                 let now = self.timer.now_ms().await;
-                if let Some(silence_ms) = self.mac.duty_cycle_silence_wait_ms(now) {
+                let silence_ms = self.mac.duty_cycle_silence_due_ms(now);
+                if silence_ms > 0 {
                     // End the repetitions if the next copy would miss the answer deadline.
                     // Clockless, the elapsed answer time stands in for `now`.
                     if let Some(deadline) = ack_deadline {
@@ -824,6 +826,7 @@ where
                     if let Some(response) = self.retransmit_wait(silence_ms).await? {
                         break response;
                     }
+                    self.mac.settle_duty_cycle_silence();
                 }
                 // Every retry reselects its channel, so each attempt is
                 // checked against its own band budget.
@@ -879,8 +882,8 @@ where
     /// Query the network duty-cycle silence still due (ms), without
     /// charging or clearing it.
     #[cfg(test)]
-    pub(crate) async fn duty_cycle_silence_ms(&self) -> u32 {
-        self.mac.duty_cycle_silence_ms(self.timer.now_ms().await)
+    pub(crate) async fn duty_cycle_silence_due_ms(&self) -> u32 {
+        self.mac.duty_cycle_silence_due_ms(self.timer.now_ms().await)
     }
 
     /// Return whether the last prepared uplink dropped non-empty application

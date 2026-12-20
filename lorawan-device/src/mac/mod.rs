@@ -323,14 +323,29 @@ impl Mac {
 
     /// Query the network duty-cycle silence still due (ms), without
     /// charging or clearing it.
-    pub(crate) fn duty_cycle_silence_ms(&self, now_ms: Option<u64>) -> u32 {
+    pub(crate) fn duty_cycle_silence_due_ms(&self, now_ms: Option<u64>) -> u32 {
         self.scheduler.silence_remaining_ms(now_ms)
     }
 
-    /// How long to wait (ms) until the network duty-cycle silence is over
-    /// and the next transmission may start. `None` means start now.
-    pub(crate) fn duty_cycle_silence_wait_ms(&mut self, now_ms: Option<u64>) -> Option<u32> {
-        self.scheduler.silence_wait_ms(now_ms)
+    /// Clear the network duty-cycle silence after waiting it out.
+    pub(crate) fn settle_duty_cycle_silence(&mut self) {
+        self.scheduler.settle_network_silence();
+    }
+
+    /// How long to wait (ms) before `toa_ms` of airtime on the band of
+    /// `tx_config` fits its budget.
+    ///
+    /// `None` means the transmission may start now.
+    pub(crate) fn duty_cycle_wait_ms(
+        &mut self,
+        tx_config: &radio::TxConfig,
+        toa_ms: u32,
+        now_ms: Option<u64>,
+    ) -> Option<u32> {
+        self.scheduler.expire_bands(now_ms);
+        self.region.duty_cycle_band(tx_config.rf.frequency).and_then(|(index, band)| {
+            self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
+        })
     }
 
     /// Account a completed uplink's airtime to the duty-cycle budgets.
@@ -356,22 +371,6 @@ impl Mac {
         if let Some((index, _)) = self.region.duty_cycle_band(tx_config.rf.frequency) {
             self.scheduler.account_band(index, toa_ms, now_ms);
         }
-    }
-
-    /// How long to wait (ms) before `toa_ms` of airtime on the band of
-    /// `tx_config` fits its budget.
-    ///
-    /// `None` means the transmission may start now.
-    pub(crate) fn duty_cycle_wait_ms(
-        &mut self,
-        tx_config: &radio::TxConfig,
-        toa_ms: u32,
-        now_ms: Option<u64>,
-    ) -> Option<u32> {
-        self.scheduler.expire_bands(now_ms);
-        self.region.duty_cycle_band(tx_config.rf.frequency).and_then(|(index, band)| {
-            self.scheduler.band_wait_ms(index, band.regulation, toa_ms, now_ms)
-        })
     }
 
     /// Prepare the radio buffer for transmitting a data frame and provide the radio configuration

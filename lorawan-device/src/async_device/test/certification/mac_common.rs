@@ -358,7 +358,7 @@ async fn eu868_dutycyclereq_certification_answer_waits_out_the_silence() {
     // window fires are harness-scheduled).
     let ans = r.uplink(1);
     let ans_toa = frame_airtime_ms(&ans.tx_config().rf.modulation, ans.data().len().min(255) as u8);
-    assert_eq!(net.device().duty_cycle_silence_ms().await, ans_toa * 127);
+    assert_eq!(net.device().duty_cycle_silence_due_ms().await, ans_toa * 127);
 }
 
 /// A repetition of the frame (NbTrans) is a transmission like any other:
@@ -422,7 +422,7 @@ async fn dutycyclereq_retransmissions_without_a_clock_wait_each_silence_once() {
         "a repetition waited {longest} ms, each transmission owes {toa} ms (waits: {waits:?})"
     );
     // The last transmission owes its own silence, nothing more.
-    assert_eq!(net.device().duty_cycle_silence_ms().await, toa);
+    assert_eq!(net.device().duty_cycle_silence_due_ms().await, toa);
 }
 
 /// A staged certification answer is a forced uplink like the NbTrans

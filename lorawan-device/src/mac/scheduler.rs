@@ -318,6 +318,11 @@ impl Scheduler {
         }
     }
 
+    /// The owed network silence has been waited out. Clear it.
+    pub(crate) fn settle_network_silence(&mut self) {
+        self.network_silence = NetworkSilence::Idle;
+    }
+
     /// Account a transmission's airtime to the band ledger at `index`, expiring
     /// it to `now` first.
     pub(crate) fn account_band(&mut self, index: usize, toa_ms: u32, now_ms: Option<u64>) {
