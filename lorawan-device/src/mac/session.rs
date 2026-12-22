@@ -37,6 +37,11 @@ use lorawan::{
 #[cfg(feature = "certification")]
 use super::DeviceEvent;
 
+/// Limit for Class C join-completion retries so device in silent network
+/// eventually retries OTAA. Matches ADR acknowledgment limit.
+#[cfg(feature = "class-c")]
+pub(crate) const JOIN_COMPLETION_RETRIES: u8 = 64;
+
 /// The application payload part of an uplink frame.
 enum AppPayload<'a> {
     /// Application data on the given port.
@@ -402,7 +407,17 @@ impl Session {
     ) -> Response {
         // Retransmissions reuse the prepared frame, so no FCntUp check here;
         // the session expires when the next uplink cannot be prepared.
-        let retransmit = self.retransmissions > 0 && self.retransmissions < configuration.nb_trans;
+        // Class C join completion: override the repetition bound (the network
+        // has not set NbTrans yet)
+        #[cfg(feature = "class-c")]
+        let repetition_bound = if self.class_c_join_pending {
+            JOIN_COMPLETION_RETRIES
+        } else {
+            configuration.nb_trans
+        };
+        #[cfg(not(feature = "class-c"))]
+        let repetition_bound = configuration.nb_trans;
+        let retransmit = self.retransmissions > 0 && self.retransmissions < repetition_bound;
 
         if retransmit {
             self.retransmissions += 1;

@@ -115,6 +115,10 @@ async fn main(_spawner: Spawner) {
                 lorawan_device::async_device::JoinResponse::NoJoinAccept => {
                     error!("No join accept from LoRaWAN network");
                 }
+                #[cfg(feature = "class-c")]
+                lorawan_device::async_device::JoinResponse::JoinTimeout => {
+                    error!("The network did not answer the join completion uplinks");
+                }
             },
             Err(err) => {
                 error!("{}", err);
