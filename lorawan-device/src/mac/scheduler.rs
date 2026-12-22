@@ -5,6 +5,11 @@
 use crate::region::{BandDuty, MAX_BANDS};
 use rand_core::RngCore;
 
+/// Limit for Class C join-completion retries so device in silent network
+/// eventually retries OTAA. Matches ADR acknowledgment limit.
+#[cfg(feature = "class-c")]
+pub(crate) const JOIN_COMPLETION_RETRIES: u8 = 64;
+
 pub(crate) struct Scheduler {
     /// Join-cycle state (TS001 §7).
     join: Option<JoinBudget>,
@@ -188,6 +193,22 @@ impl Scheduler {
             self.network_silence = NetworkSilence::Idle;
         }
         self.max_duty_cycle = n;
+    }
+
+    /// The repetition bound for the uplink in flight: the join-completion
+    /// bound while the completion is pending, NbTrans otherwise.
+    pub(crate) fn repetition_bound(
+        &self,
+        join_pending: bool,
+        configuration: &super::Configuration,
+    ) -> u8 {
+        #[cfg(feature = "class-c")]
+        if join_pending {
+            return JOIN_COMPLETION_RETRIES;
+        }
+        #[cfg(not(feature = "class-c"))]
+        let _ = join_pending;
+        configuration.nb_trans
     }
 
     /// Account a completed uplink's airtime to the network's duty cycle: the

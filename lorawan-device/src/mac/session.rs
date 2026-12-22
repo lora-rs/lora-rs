@@ -203,7 +203,9 @@ impl Session {
                 let payload_len = encrypted_data.as_bytes().len();
                 if payload_len > max_payload_len as usize + MHDR_LEN + MIC_LEN {
                     info!("Dropping oversized payload.");
-                    return self.rx2_complete(configuration, region, support);
+                    let bound =
+                        scheduler.repetition_bound(self.class_c_join_pending(), configuration);
+                    return self.rx2_complete(bound, configuration, region, support);
                 }
             }
 
@@ -391,15 +393,26 @@ impl Session {
         Response::NoUpdate
     }
 
+    /// Whether the Class C join completion is pending: the network's first
+    /// downlink has not arrived. False without the class-c feature.
+    pub(crate) fn class_c_join_pending(&self) -> bool {
+        #[cfg(feature = "class-c")]
+        let pending = self.class_c_join_pending;
+        #[cfg(not(feature = "class-c"))]
+        let pending = false;
+        pending
+    }
+
     pub(crate) fn rx2_complete(
         &mut self,
+        repetition_bound: u8,
         configuration: &mut super::Configuration,
         region: &mut region::Configuration,
         support: ModulationSupport,
     ) -> Response {
         // Retransmissions reuse the prepared frame, so no FCntUp check here;
         // the session expires when the next uplink cannot be prepared.
-        let retransmit = self.retransmissions > 0 && self.retransmissions < configuration.nb_trans;
+        let retransmit = self.retransmissions > 0 && self.retransmissions < repetition_bound;
 
         if retransmit {
             self.retransmissions += 1;
@@ -1808,18 +1821,33 @@ mod tests {
         session.adr_ack_cnt = (super::ADR_ACK_LIMIT + super::ADR_ACK_DELAY - 1) as u32;
 
         // First backoff step only raises TX power.
-        session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert_eq!(mac.configuration.data_rate, DR::_5);
 
         // Next backoff step lowers the data rate.
         for _ in 0..super::ADR_ACK_DELAY {
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+            session.rx2_complete(
+                mac.configuration.nb_trans,
+                &mut mac.configuration,
+                &mut mac.region,
+                ModulationSupport::LORA,
+            );
         }
         assert_eq!(mac.configuration.data_rate, DR::_4);
 
         // Each further ADR_ACK_DELAY lowers the data rate again.
         for _ in 0..super::ADR_ACK_DELAY {
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+            session.rx2_complete(
+                mac.configuration.nb_trans,
+                &mut mac.configuration,
+                &mut mac.region,
+                ModulationSupport::LORA,
+            );
         }
         assert_eq!(mac.configuration.data_rate, DR::_3);
     }
@@ -1834,7 +1862,12 @@ mod tests {
         session.adr_ack_cnt = (super::ADR_ACK_LIMIT + super::ADR_ACK_DELAY - 1) as u32;
 
         // The first ADR_ACK_DELAY after the limit only raises TX power.
-        session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert_eq!(
             mac.configuration.data_rate,
             DR::_5,
@@ -1844,7 +1877,12 @@ mod tests {
 
         // The next ADR_ACK_DELAY lowers the data rate.
         for _ in 0..super::ADR_ACK_DELAY {
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+            session.rx2_complete(
+                mac.configuration.nb_trans,
+                &mut mac.configuration,
+                &mut mac.region,
+                ModulationSupport::LORA,
+            );
         }
         assert_eq!(mac.configuration.data_rate, DR::_4);
         assert_eq!(mac.configuration.tx_power, mac.region.check_tx_power(0).flatten());
@@ -1860,13 +1898,23 @@ mod tests {
 
         // First backoff step raises TX power, leaving the data rate and
         // NbTrans untouched.
-        session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert_eq!(mac.configuration.data_rate, DR::_1);
         assert_eq!(mac.configuration.nb_trans, 5);
 
         // Next backoff step lowers the data rate to DR0, NbTrans untouched.
         for _ in 0..super::ADR_ACK_DELAY {
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+            session.rx2_complete(
+                mac.configuration.nb_trans,
+                &mut mac.configuration,
+                &mut mac.region,
+                ModulationSupport::LORA,
+            );
         }
         assert_eq!(mac.configuration.data_rate, DR::_0);
         assert_eq!(mac.configuration.nb_trans, 5);
@@ -1874,7 +1922,12 @@ mod tests {
         // Next backoff step: already at the lowest data rate, so NbTrans
         // is reset to 1.
         for _ in 0..super::ADR_ACK_DELAY {
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+            session.rx2_complete(
+                mac.configuration.nb_trans,
+                &mut mac.configuration,
+                &mut mac.region,
+                ModulationSupport::LORA,
+            );
         }
         assert_eq!(mac.configuration.data_rate, DR::_0);
         assert_eq!(mac.configuration.nb_trans, 1);
@@ -1892,13 +1945,23 @@ mod tests {
         session.adr_ack_cnt = (super::ADR_ACK_LIMIT + super::ADR_ACK_DELAY - 1) as u32;
 
         // First backoff step only raises TX power.
-        session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         let mask = mac.region.channel_mask_get();
         assert!(!mask.is_enabled(1).unwrap());
 
         // Next backoff step at the lowest data rate re-enables the channel.
         for _ in 0..super::ADR_ACK_DELAY {
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+            session.rx2_complete(
+                mac.configuration.nb_trans,
+                &mut mac.configuration,
+                &mut mac.region,
+                ModulationSupport::LORA,
+            );
         }
         let mask = mac.region.channel_mask_get();
         assert!(mask.is_enabled(1).unwrap());
@@ -1930,7 +1993,12 @@ mod tests {
         // The backoff steps DR7 down to DR6, a rate no enabled channel carries.
         let mut session = session();
         session.adr_ack_cnt = (super::ADR_ACK_LIMIT + 2 * super::ADR_ACK_DELAY - 1) as u32;
-        session.rx2_complete(&mut mac.configuration, &mut mac.region, support);
+        session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            support,
+        );
 
         // The recovery brings the default channels back and settles on DR5,
         // the highest rate they carry at or below the step target.
@@ -1967,7 +2035,12 @@ mod tests {
         // carries: the 125 kHz channels are all disabled.
         let mut session = session();
         session.adr_ack_cnt = (super::ADR_ACK_LIMIT + 2 * super::ADR_ACK_DELAY - 1) as u32;
-        session.rx2_complete(&mut mac.configuration, &mut mac.region, support);
+        session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            support,
+        );
 
         // The recovery re-enables every channel and settles on DR3.
         assert_eq!(mac.configuration.data_rate, DR::_3);
@@ -2232,8 +2305,12 @@ mod tests {
         let mut session = session();
         session.retransmissions = 1;
 
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::RxComplete));
         // The FCntUp was consumed when the frame was prepared, not when the
         // cycle completes.
@@ -2248,21 +2325,33 @@ mod tests {
         let mut session = session();
         session.retransmissions = 1;
 
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::Retransmit));
         assert_eq!(session.fcnt_up, 0);
         assert_eq!(session.retransmissions, 2);
 
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::Retransmit));
         assert_eq!(session.retransmissions, 3);
 
         // Third transmission done: the cycle completes (the FCntUp was
         // consumed when the frame was prepared).
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::RxComplete));
         assert_eq!(session.fcnt_up, 0);
         assert_eq!(session.retransmissions, 0);
@@ -2277,6 +2366,7 @@ mod tests {
 
         for expected in 2..=15 {
             let response = session.rx2_complete(
+                mac.configuration.nb_trans,
                 &mut mac.configuration,
                 &mut mac.region,
                 ModulationSupport::LORA,
@@ -2287,8 +2377,12 @@ mod tests {
         }
         // 15th transmission done: the cycle completes (the FCntUp was
         // consumed when the frame was prepared)
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::RxComplete));
         assert_eq!(session.fcnt_up, 0);
     }
@@ -2301,21 +2395,33 @@ mod tests {
         session.retransmissions = 1;
 
         // Two retransmissions of the same FCntUp: ADRACKCnt must stay put.
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::Retransmit));
         assert_eq!(session.adr_ack_cnt, 0);
 
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::Retransmit));
         assert_eq!(session.adr_ack_cnt, 0);
 
         // The third transmission completes the cycle: only now does
         // ADRACKCnt advance, and by exactly one (the FCntUp was consumed
         // when the frame was prepared).
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::RxComplete));
         assert_eq!(session.fcnt_up, 0);
         assert_eq!(session.adr_ack_cnt, 1);
@@ -2332,8 +2438,12 @@ mod tests {
         session.fcnt_up = 0xFFFF_FFFF;
         session.retransmissions = 1;
 
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::Retransmit));
     }
 
@@ -2346,8 +2456,12 @@ mod tests {
         mac.configuration.nb_trans = 4;
         let mut session = session();
 
-        let response =
-            session.rx2_complete(&mut mac.configuration, &mut mac.region, ModulationSupport::LORA);
+        let response = session.rx2_complete(
+            mac.configuration.nb_trans,
+            &mut mac.configuration,
+            &mut mac.region,
+            ModulationSupport::LORA,
+        );
         assert!(matches!(response, Response::RxComplete));
         assert_eq!(session.fcnt_up, 0);
     }
@@ -2609,6 +2723,7 @@ mod tests {
             session.adr_ack_cnt = (super::ADR_ACK_LIMIT + super::ADR_ACK_DELAY) as u32;
             for _ in 0..5 * super::ADR_ACK_DELAY {
                 session.rx2_complete(
+                    mac.configuration.nb_trans,
                     &mut mac.configuration,
                     &mut mac.region,
                     ModulationSupport::LORA,

@@ -689,6 +689,16 @@ impl Mac {
         }
     }
 
+    /// Whether the Class C join completion is still pending: the network's
+    /// first downlink has not arrived yet.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn class_c_join_pending(&self) -> bool {
+        match &self.state {
+            State::Joined(session) => session.class_c_join_pending,
+            _ => false,
+        }
+    }
+
     /// Prepare a data uplink frame for `send_data` into `buf`. Consumes the next
     /// FCntUp and returns it with whether the application payload was dropped.
     fn prepare_frame<const N: usize>(
@@ -995,11 +1005,17 @@ impl Mac {
 
     pub(crate) fn rx2_complete(&mut self, now_ms: Option<u64>) -> Response {
         match &mut self.state {
-            State::Joined(session) => session.rx2_complete(
-                &mut self.configuration,
-                &mut self.region,
-                self.modulation_support,
-            ),
+            State::Joined(session) => {
+                let bound = self
+                    .scheduler
+                    .repetition_bound(session.class_c_join_pending(), &self.configuration);
+                session.rx2_complete(
+                    bound,
+                    &mut self.configuration,
+                    &mut self.region,
+                    self.modulation_support,
+                )
+            }
             State::Otaa(otaa) => {
                 let response = otaa.rx2_complete();
                 // A failed join attempt starts the retransmission interval.
