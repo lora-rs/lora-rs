@@ -112,11 +112,6 @@ where
 pub enum Error<R> {
     Radio(R),
     Mac(mac::Error),
-    /// Duty-cycle silence, network or regional, is still due.
-    /// Wait `remaining_ms` before the next transmission.
-    DutyCycleBackoff {
-        remaining_ms: u32,
-    },
     /// The non-volatile store failed a save that must complete before the stack can
     /// proceed (the DevNonce before a join request goes on the air).
     Nvm,
@@ -129,6 +124,10 @@ pub enum SendResponse {
     SessionExpired,
     NoAck,
     RxComplete,
+    /// The band is busy. Wait `remaining_ms`, then send again.
+    DutyCycleBackoff {
+        remaining_ms: u32,
+    },
     #[cfg(feature = "multicast")]
     Multicast(MulticastResponse),
 }
@@ -138,6 +137,10 @@ pub enum SendResponse {
 pub enum JoinResponse {
     JoinSuccess,
     NoJoinAccept,
+    /// The band is busy. Wait `remaining_ms`, then join again.
+    DutyCycleBackoff {
+        remaining_ms: u32,
+    },
     /// The network never answered the Class C join completion uplinks.
     /// Although the session stays usable, the application should join again.
     #[cfg(feature = "class-c")]
@@ -190,12 +193,7 @@ enum ForcedUplink {
 
 impl<R> From<mac::Error> for Error<R> {
     fn from(e: mac::Error) -> Self {
-        match e {
-            mac::Error::DutyCycleBackoff { remaining_ms } => {
-                Error::DutyCycleBackoff { remaining_ms }
-            }
-            e => Error::Mac(e),
-        }
+        Error::Mac(e)
     }
 }
 
@@ -582,12 +580,18 @@ where
     pub async fn join(&mut self, join_mode: &JoinMode) -> Result<JoinResponse, Error<R::PhyError>> {
         match join_mode {
             JoinMode::OTAA { deveui, appeui, appkey } => {
-                let (tx_config, rx_windows, _) = self.mac.join_otaa::<G, N>(
+                let (tx_config, rx_windows, _) = match self.mac.join_otaa::<G, N>(
                     &mut self.rng,
                     NetworkCredentials::new(*appeui, *deveui, *appkey),
                     &mut self.radio_buffer,
                     self.timer.now_ms().await,
-                )?;
+                ) {
+                    Ok(v) => v,
+                    Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                        return Ok(JoinResponse::DutyCycleBackoff { remaining_ms });
+                    }
+                    Err(e) => return Err(e.into()),
+                };
 
                 // The DevNonce must be durable before the request goes on the air;
                 // a reset after transmit would otherwise reuse it.
@@ -644,7 +648,7 @@ where
     /// go on air until the silence its predecessor owes has passed, and this
     /// grows with the MaxDutyCycle set by DutyCycleReq. When silence is already
     /// due at call time, `send` does not wait and returns
-    /// `Error::DutyCycleBackoff { remaining_ms }` to the application, which
+    /// `SendResponse::DutyCycleBackoff { remaining_ms }`. The application
     /// should retry once that period has elapsed.
     ///
     /// After the last confirmed attempt, `send` waits `RETRANSMIT_TIMEOUT` before
@@ -683,6 +687,9 @@ where
             Ok(v) => v,
             // The FCntUp counter is full, no further uplink can be prepared.
             Err(mac::Error::SessionExpired) => return Ok(SendResponse::SessionExpired),
+            Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                return Ok(SendResponse::DutyCycleBackoff { remaining_ms });
+            }
             Err(e) => return Err(e.into()),
         };
         self.payload_dropped = self.mac.take_payload_dropped();
