@@ -65,13 +65,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
     panicked past the radio buffer
   - `mac::Error::DataOnFPortZero` when the application sends data on FPort 0,
     reserved for MAC commands
-  - `mac::Error::DutyCycleBackoff { remaining_ms }` when the band budget of
-    the frame's band is exhausted
 - Breaking: `join()` reports new error variants:
   - `mac::Error::DevNonceExhausted` when the persisted DevNonce counter
     reaches `u16::MAX`, so the identity can no longer join
-  - `mac::Error::DutyCycleBackoff { remaining_ms }` while join retransmission
-    backoff is due
 - Move to Rust edition 2024 (requires Rust 1.85+)
 - Add per-datarate receive-window timing to the async radio interface
 - Deprecate NewSKey in favor of more commonly used NwkSKey
@@ -102,6 +98,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   immediate acks) and for each NbTrans repetition of an application uplink.
   A class C immediate ack is dropped rather than sent when the owed silence
   would outlast the answer deadline
+- Add new Response variants to handle duty-cycle backoff. The application
+  waits `remaining_ms`, then joins or sends again:
+  - async_device: both `join()` and `send()` return a `DutyCycleBackoff`
+    variant with `remaining_ms`
+  - nb_device: `Response::DutyCycleBackoff(remaining_ms)`
 
 ## [v0.12.1]
 
