@@ -165,6 +165,16 @@ pub fn setup() -> (RadioChannel, TimerChannel, Device) {
     setup_internal((), None, true)
 }
 
+/// An unjoined device on `region`.
+pub fn setup_with_region(region: region::Configuration) -> (RadioChannel, TimerChannel, Device) {
+    let pending = Arc::new(AtomicUsize::new(0));
+    let (radio_channel, mock_radio) = TestRadio::new(pending.clone());
+    let (timer_channel, mock_timer) = TestTimer::new(pending);
+    let async_device =
+        Device::new_with_session(region, mock_radio, mock_timer, rand::rngs::OsRng, None);
+    (radio_channel, timer_channel, async_device)
+}
+
 /// The durations (ms) of every Delay-kind timer the device armed so far,
 /// in order.
 pub async fn armed_delays(timer: &TimerChannel) -> Vec<u64> {
