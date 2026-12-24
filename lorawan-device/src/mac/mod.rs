@@ -699,6 +699,20 @@ impl Mac {
         }
     }
 
+    /// join() starts driving the completion: uplinks stay confirmed until
+    /// the network's first downlink.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn begin_class_c_join_completion(&mut self) {
+        self.arm_class_c_join_completion();
+        self.scheduler.begin_class_c_join_completion();
+    }
+
+    /// join() stops driving the completion.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn end_class_c_join_completion(&mut self) {
+        self.scheduler.end_class_c_join_completion();
+    }
+
     /// Prepare a data uplink frame for `send_data` into `buf`. Consumes the next
     /// FCntUp and returns it with whether the application payload was dropped.
     fn prepare_frame<const N: usize>(

@@ -480,7 +480,6 @@ async fn eu868_class_c_join_completion_leaves_the_band_open_for_a_rejoin() {
 /// with the application's repetition count, not another run to the
 /// join-completion bound.
 #[tokio::test]
-#[should_panic(expected = "one application uplink went on air 64 times")]
 async fn class_c_send_after_a_join_timeout_does_not_repeat_to_the_completion_bound() {
     let (radio, timer, mut device) = util::setup();
     device.enable_class_c();

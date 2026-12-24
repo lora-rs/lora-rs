@@ -10,9 +10,16 @@ use rand_core::RngCore;
 #[cfg(feature = "class-c")]
 pub(crate) const JOIN_COMPLETION_RETRIES: u8 = 64;
 
+/// The running Class C join completion.
+#[cfg(feature = "class-c")]
+struct Completion;
+
 pub(crate) struct Scheduler {
     /// Join-cycle state (TS001 §7).
     join: Option<JoinBudget>,
+    /// The running Class C join completion, if join() is driving one.
+    #[cfg(feature = "class-c")]
+    completion: Option<Completion>,
     /// Whether regional duty-cycle limits are enforced, toggled by the
     /// RegionalDutyCycleCtrlReq certification command.
     #[cfg(feature = "certification")]
@@ -162,6 +169,8 @@ impl Scheduler {
     pub fn new() -> Self {
         Self {
             join: None,
+            #[cfg(feature = "class-c")]
+            completion: None,
             #[cfg(feature = "certification")]
             duty_cycle_enforcement: true,
             bands: [None; MAX_BANDS],
@@ -196,19 +205,33 @@ impl Scheduler {
     }
 
     /// The repetition bound for the uplink in flight: the join-completion
-    /// bound while the completion is pending, NbTrans otherwise.
+    /// bound while join() drives a pending completion, NbTrans otherwise.
     pub(crate) fn repetition_bound(
         &self,
         join_pending: bool,
         configuration: &super::Configuration,
     ) -> u8 {
         #[cfg(feature = "class-c")]
-        if join_pending {
+        if self.completion.is_some() && join_pending {
             return JOIN_COMPLETION_RETRIES;
         }
         #[cfg(not(feature = "class-c"))]
         let _ = join_pending;
         configuration.nb_trans
+    }
+
+    /// join() starts driving the completion: uplinks repeat to the
+    /// join-completion bound, not NbTrans.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn begin_class_c_join_completion(&mut self) {
+        self.completion = Some(Completion);
+    }
+
+    /// join() stops driving the completion: uplinks repeat with NbTrans,
+    /// even while the completion is pending.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn end_class_c_join_completion(&mut self) {
+        self.completion = None;
     }
 
     /// Account a completed uplink's airtime to the network's duty cycle: the

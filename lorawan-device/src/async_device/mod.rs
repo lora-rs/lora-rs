@@ -609,8 +609,10 @@ where
                     if self.class_c() {
                         // A Class C device completes its join with confirmed
                         // uplinks until the network's first downlink.
-                        self.mac.arm_class_c_join_completion();
-                        if !self.send_join_completion_uplink().await {
+                        self.mac.begin_class_c_join_completion();
+                        let completed = self.send_join_completion_uplink().await;
+                        self.mac.end_class_c_join_completion();
+                        if !completed {
                             return Ok(JoinResponse::JoinTimeout);
                         }
                     }
