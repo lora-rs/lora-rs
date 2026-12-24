@@ -458,7 +458,6 @@ async fn class_c_join_completion_ends_on_an_rxc_downlink() {
 /// timeout and the application is told to join again, so the completion
 /// must leave the band open for that join.
 #[tokio::test]
-#[should_panic(expected = "the join after a completion timeout was refused")]
 async fn eu868_class_c_join_completion_leaves_the_band_open_for_a_rejoin() {
     let (radio, timer, mut device) =
         util::setup_with_region(crate::region::EU868::new_eu868().into());

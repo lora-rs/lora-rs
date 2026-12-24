@@ -704,7 +704,9 @@ impl Mac {
     #[cfg(feature = "class-c")]
     pub(crate) fn begin_class_c_join_completion(&mut self) {
         self.arm_class_c_join_completion();
-        self.scheduler.begin_class_c_join_completion();
+        // The reserve equals what the rejoin's Join-Request will be charged.
+        let reserve_ms = self.region.join_request_toa_ms(JOIN_REQUEST_LEN);
+        self.scheduler.begin_class_c_join_completion(reserve_ms);
     }
 
     /// join() stops driving the completion.

@@ -12,7 +12,10 @@ pub(crate) const JOIN_COMPLETION_RETRIES: u8 = 64;
 
 /// The running Class C join completion.
 #[cfg(feature = "class-c")]
-struct Completion;
+struct Completion {
+    /// Band airtime held back for the rejoin after a completion timeout.
+    reserve_ms: u32,
+}
 
 pub(crate) struct Scheduler {
     /// Join-cycle state (TS001 §7).
@@ -185,10 +188,14 @@ impl Scheduler {
         self.duty_cycle_enforcement = enabled;
     }
 
-    /// Clear the join retry and the network's max duty cycle on a session
-    /// reset.
+    /// Release the completion reserve, and clear the join retry and the
+    /// network's max duty cycle on a session reset.
     #[cfg(any(test, feature = "certification"))]
     pub(crate) fn reset(&mut self) {
+        #[cfg(feature = "class-c")]
+        {
+            self.completion = None;
+        }
         if let Some(join) = self.join.as_mut() {
             join.clear_retry();
         }
@@ -221,14 +228,15 @@ impl Scheduler {
     }
 
     /// join() starts driving the completion: uplinks repeat to the
-    /// join-completion bound, not NbTrans.
+    /// join-completion bound and the band keeps `reserve_ms` free for the
+    /// rejoin.
     #[cfg(feature = "class-c")]
-    pub(crate) fn begin_class_c_join_completion(&mut self) {
-        self.completion = Some(Completion);
+    pub(crate) fn begin_class_c_join_completion(&mut self, reserve_ms: u32) {
+        self.completion = Some(Completion { reserve_ms });
     }
 
     /// join() stops driving the completion: uplinks repeat with NbTrans,
-    /// even while the completion is pending.
+    /// even while the completion is pending, and the reserve is released.
     #[cfg(feature = "class-c")]
     pub(crate) fn end_class_c_join_completion(&mut self) {
         self.completion = None;
@@ -314,6 +322,18 @@ impl Scheduler {
         ledger.slots[slot] = ledger.slots[slot].saturating_add(ticks);
     }
 
+    /// Band airtime the running completion holds back. Zero when no
+    /// completion runs.
+    #[cfg(feature = "class-c")]
+    fn band_reserve(&self) -> u32 {
+        self.completion.as_ref().map_or(0, |completion| completion.reserve_ms)
+    }
+
+    #[cfg(not(feature = "class-c"))]
+    fn band_reserve(&self) -> u32 {
+        0
+    }
+
     /// How long to wait (ms) before `toa_ms` more airtime fits the band at
     /// `index` (`duty`). The ledger must be expired to `now` (see
     /// [`Scheduler::expire_bands`]).
@@ -337,11 +357,14 @@ impl Scheduler {
         let ledger = self.bands[index].as_ref()?;
         let budget = duty.allowed_ms();
         let consumed = ledger.consumed_ms();
-        if consumed.saturating_add(toa_ms) <= budget {
+        // The running completion holds band airtime back for its rejoin:
+        // the frame fits only with the reserve still free.
+        let held = consumed.saturating_add(toa_ms).saturating_add(self.band_reserve());
+        if held <= budget {
             return None;
         }
         // Walk the slots oldest-first until enough airtime has rolled out.
-        let needed = consumed.saturating_add(toa_ms) - budget;
+        let needed = held - budget;
         let k_now = now / SLOT_MS;
         let mut freed: u32 = 0;
         for j in 0..LEDGER_SLOTS {
@@ -574,6 +597,25 @@ mod test {
             scheduler.band_wait_ms(0, BandDuty::OnePercent, budget + 1, Some(0)),
             Some(u32::MAX)
         );
+    }
+
+    #[cfg(feature = "class-c")]
+    #[test]
+    fn band_reserve_holds_airtime_for_the_rejoin() {
+        let mut scheduler = Scheduler::new();
+        let budget = BandDuty::OnePercent.allowed_ms();
+        scheduler.account_band(0, budget - 500, Some(0));
+        // The last 500 ms of the band fit without a reserve.
+        assert_eq!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 500, Some(0)), None);
+
+        // The running completion holds a rejoin's airtime back: those
+        // 500 ms wait for the ledger to roll over.
+        scheduler.begin_class_c_join_completion(1_000);
+        assert_eq!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 500, Some(0)), Some(3_600_000));
+
+        // The completion ends: the band is unconstrained again.
+        scheduler.end_class_c_join_completion();
+        assert_eq!(scheduler.band_wait_ms(0, BandDuty::OnePercent, 500, Some(0)), None);
     }
 
     #[cfg(feature = "certification")]

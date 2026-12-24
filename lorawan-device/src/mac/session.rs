@@ -1411,6 +1411,31 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "certification", feature = "class-c"))]
+    #[test]
+    fn reset_releases_the_completion_reserve() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        mac.arm_class_c_join_completion();
+        mac.begin_class_c_join_completion();
+        let budget = region::BandDuty::OnePercent.allowed_ms();
+        // Spend the band down to its last 500 ms while the completion runs.
+        mac.scheduler.account_band(0, budget - 500, Some(0));
+        // The completion holds the Join-Request's airtime back: the last
+        // 500 ms wait.
+        assert!(!mac.scheduler.band_available(0, region::BandDuty::OnePercent, 500, Some(0)));
+
+        mac.reset(false);
+
+        // The reserve is released: the band is unconstrained and uplinks
+        // repeat with NbTrans.
+        assert!(mac.scheduler.band_available(0, region::BandDuty::OnePercent, 500, Some(0)));
+        assert_eq!(
+            mac.scheduler.repetition_bound(true, &mac.configuration),
+            mac.configuration.nb_trans
+        );
+    }
+
     #[cfg(feature = "certification")]
     #[test]
     fn certification_clips_oversized_echo_payload() {

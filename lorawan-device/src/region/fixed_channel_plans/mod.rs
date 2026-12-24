@@ -245,6 +245,17 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         Self::tx_channel(F::join_datarate(channel), channel)
     }
 
+    #[cfg(feature = "class-c")]
+    fn join_request_toa_ms(&self, len: u8) -> u32 {
+        let toa = |dr: DR| {
+            F::datarates()[dr as usize]
+                .as_ref()
+                .map(|datarate| crate::mac::frame_airtime_ms(&datarate.modulation, len))
+                .expect("the region lists its join datarate")
+        };
+        toa(F::JOIN_DR_125KHZ).max(toa(F::JOIN_DR_500KHZ))
+    }
+
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,

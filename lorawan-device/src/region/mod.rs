@@ -621,6 +621,13 @@ impl Configuration {
         (self.tx_config(&tx_channel), tx_channel)
     }
 
+    /// The Join-Request airtime the region charges, over the datarates its
+    /// join channels use.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn join_request_toa_ms(&self, len: u8) -> u32 {
+        region_dispatch!(self, join_request_toa_ms, len)
+    }
+
     fn tx_config(&self, tx_channel: &TxChannel) -> TxConfig {
         TxConfig {
             // We can do this safely, as default output power will be positive
@@ -915,6 +922,12 @@ pub(crate) trait RegionHandler {
 
     /// Select the channel and data rate of a Join-Request.
     fn select_join_channel<RNG: RngCore>(&mut self, rng: &mut RNG) -> TxChannel;
+
+    /// The airtime of a `len`-byte Join-Request at the region's join
+    /// datarates, the longest of them: a band reserve built on it covers
+    /// any join the selection may pick.
+    #[cfg(feature = "class-c")]
+    fn join_request_toa_ms(&self, len: u8) -> u32;
 
     fn snapshot_selection(&mut self);
     fn restore_selection(&mut self);
