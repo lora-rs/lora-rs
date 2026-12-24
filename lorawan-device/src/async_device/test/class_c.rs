@@ -452,3 +452,25 @@ async fn class_c_join_completion_ends_on_an_rxc_downlink() {
     assert_eq!(downlink.data, [1, 2, 3]);
     assert_eq!(downlink.fport, 3);
 }
+
+/// On EU868 the completion uplinks share the 1 % band with the join
+/// channels. When the network never answers them, join() reports the
+/// timeout and the application is told to join again, so the completion
+/// must leave the band open for that join.
+#[tokio::test]
+#[should_panic(expected = "the join after a completion timeout was refused")]
+async fn eu868_class_c_join_completion_leaves_the_band_open_for_a_rejoin() {
+    let (radio, timer, mut device) =
+        util::setup_with_region(crate::region::EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_join_timeout();
+
+    let r = net.join(ExchangeAction::none()).await;
+    if let Ok(crate::async_device::JoinResponse::DutyCycleBackoff { remaining_ms }) = r.response() {
+        panic!("the join after a completion timeout was refused for {remaining_ms} ms");
+    }
+    r.expect_no_join_accept();
+}
