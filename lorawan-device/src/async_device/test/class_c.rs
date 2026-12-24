@@ -474,3 +474,24 @@ async fn eu868_class_c_join_completion_leaves_the_band_open_for_a_rejoin() {
     }
     r.expect_no_join_accept();
 }
+
+/// After join() reports the completion timeout the session stays usable.
+/// The application's next uplink is still confirmed, but it is one frame
+/// with the application's repetition count, not another run to the
+/// join-completion bound.
+#[tokio::test]
+#[should_panic(expected = "one application uplink went on air 64 times")]
+async fn class_c_send_after_a_join_timeout_does_not_repeat_to_the_completion_bound() {
+    let (radio, timer, mut device) = util::setup();
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_join_timeout();
+
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await;
+    r.expect_no_ack();
+    assert!(uplink_is_confirmed(r.uplink(0)), "the completion keeps the uplink confirmed");
+    let copies = r.uplinks().len();
+    assert_eq!(copies, 1, "one application uplink went on air {copies} times");
+}
