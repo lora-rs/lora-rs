@@ -94,9 +94,6 @@ where
     payload_dropped: bool,
     store: S,
     handler: H,
-    /// Uplink periodicity requested through the certification protocol, in seconds.
-    #[cfg(feature = "certification")]
-    override_periodicity: Option<u16>,
     #[cfg(feature = "class-c")]
     device_class: DeviceClass,
 }
@@ -322,8 +319,6 @@ where
             downlink: Vec::new(),
             payload_dropped: false,
             store: NoNvm,
-            #[cfg(feature = "certification")]
-            override_periodicity: None,
             #[cfg(feature = "class-c")]
             device_class: DeviceClass::A,
         }
@@ -385,8 +380,6 @@ where
             downlink: Vec::new(),
             payload_dropped: false,
             store,
-            #[cfg(feature = "certification")]
-            override_periodicity: None,
             #[cfg(feature = "class-c")]
             device_class: DeviceClass::A,
         })
@@ -412,7 +405,7 @@ where
     /// or `None` for the application's default.
     #[cfg(feature = "certification")]
     pub fn get_override_periodicity(&self) -> Option<u16> {
-        self.override_periodicity
+        self.mac.override_periodicity()
     }
 
     /// Enables Class C behavior. Note that Class C downlinks are not possible until a confirmed
@@ -996,8 +989,6 @@ where
                         &self.handler,
                     )?;
                     match Self::handle_mac_response(
-                        #[cfg(feature = "certification")]
-                        &mut self.override_periodicity,
                         #[cfg(feature = "class-c")]
                         &mut self.device_class,
                         &mut self.radio_buffer,
@@ -1076,8 +1067,6 @@ where
                             &self.handler,
                         )?;
                         if let Some(response) = Self::handle_mac_response(
-                            #[cfg(feature = "certification")]
-                            &mut self.override_periodicity,
                             #[cfg(feature = "class-c")]
                             &mut self.device_class,
                             &mut self.radio_buffer,
@@ -1177,7 +1166,6 @@ where
     // Split borrows: the Class C listen loop holds a timer future across this call.
     #[allow(unused_variables, clippy::too_many_arguments)]
     async fn handle_mac_response(
-        #[cfg(feature = "certification")] periodicity_override: &mut Option<u16>,
         #[cfg(feature = "class-c")] device_class: &mut DeviceClass,
         radio_buffer: &mut RadioBuffer<N>,
         mac: &mut Mac,
@@ -1209,16 +1197,11 @@ where
                         // no-op or deferred.
                         mac.reset(false);
                         reload_identity(store, mac).await.map_err(|_| Error::Nvm)?;
-                        *periodicity_override = None;
                         #[cfg(feature = "class-c")]
                         {
                             *device_class = DeviceClass::A;
                         }
                         handler.reboot();
-                        Ok(None)
-                    }
-                    DeviceEvent::TxPeriodicityChange { periodicity } => {
-                        *periodicity_override = periodicity;
                         Ok(None)
                     }
                     DeviceEvent::SwitchClass(class) => {
@@ -1296,8 +1279,6 @@ where
                         &self.handler,
                     );
                     Self::handle_mac_response(
-                        #[cfg(feature = "certification")]
-                        &mut self.override_periodicity,
                         #[cfg(feature = "class-c")]
                         &mut self.device_class,
                         &mut self.radio_buffer,
@@ -1341,8 +1322,6 @@ where
                 &self.handler,
             )?;
             let response = Self::handle_mac_response(
-                #[cfg(feature = "certification")]
-                &mut self.override_periodicity,
                 #[cfg(feature = "class-c")]
                 &mut self.device_class,
                 &mut self.radio_buffer,

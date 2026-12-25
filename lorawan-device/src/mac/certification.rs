@@ -21,7 +21,6 @@ pub(crate) enum Response {
     LinkCheckReq,
     DeviceTimeReq,
     TxFramesCtrlReq(Option<bool>),
-    TxPeriodicityChange(Option<u16>),
     /// SwitchClassReq: the device class the network asked for.
     SwitchClass(lorawan::types::DeviceClass),
     /// The command prepared an uplink answer that must be transmitted.
@@ -32,16 +31,27 @@ pub(crate) struct Certification {
     /// Set for good by DutFPort224DisableReq or the application. FPort 224 downlinks
     /// are ordinary application data afterwards.
     port_disabled: bool,
+    /// Uplink periodicity requested through the certification protocol, in seconds.
+    override_periodicity: Option<u16>,
     lorawan_version: [u8; 4],
 }
 
 impl Certification {
     pub fn new() -> Self {
-        Self { port_disabled: false, lorawan_version: LORAWAN_VERSION_1_0_2 }
+        Self {
+            port_disabled: false,
+            override_periodicity: None,
+            lorawan_version: LORAWAN_VERSION_1_0_2,
+        }
     }
 
     pub(crate) fn set_port_disabled(&mut self, disabled: bool) {
         self.port_disabled = disabled;
+    }
+
+    /// Uplink periodicity requested through the certification protocol, in seconds.
+    pub(crate) fn override_periodicity(&self) -> Option<u16> {
+        self.override_periodicity
     }
 
     pub(crate) fn set_lorawan_version(&mut self, version: [u8; 4]) {
@@ -72,7 +82,8 @@ impl Certification {
                 DutFPort224DisableReq(..) => return Response::DutFPort224DisableReq,
                 TxPeriodicityChangeReq(payload) => {
                     if let Ok(periodicity) = payload.periodicity() {
-                        return Response::TxPeriodicityChange(periodicity);
+                        self.override_periodicity = periodicity;
+                        return Response::NoUpdate;
                     }
                 }
                 SwitchClassReq(payload) => {

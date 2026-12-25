@@ -338,7 +338,6 @@ async fn port_disable_persists_before_the_reset_event() {
     assert_eq!(store.saves(), 0, "not yet persisted");
 
     Device::handle_mac_response(
-        &mut device.override_periodicity,
         #[cfg(feature = "class-c")]
         &mut device.device_class,
         &mut device.radio_buffer,
