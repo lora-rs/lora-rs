@@ -67,7 +67,7 @@ impl Certification {
         rx_app_cnt: u16,
         max_frm_payload_len: usize,
         firmware_version: [u8; 4],
-        scheduler: &mut super::scheduler::Scheduler,
+        answers: &mut super::pending_answers::PendingAnswers,
     ) -> Response {
         use lorawan::certification::DownlinkDUTCommand::*;
         let messages = parse_downlink_dut_commands(data);
@@ -103,7 +103,7 @@ impl Certification {
                     versions[8..].copy_from_slice(&RP002_VERSION);
                     ans.set_versions_raw(versions);
                     buf.extend_from_slice(ans.build()).unwrap();
-                    scheduler.stage_certification(buf);
+                    answers.stage_certification(buf);
                     return Response::CertificationAnswerSent;
                 }
                 EchoIncPayloadReq(payload) => {
@@ -122,7 +122,7 @@ impl Certification {
                     buf.extend_from_slice(ans.build()).unwrap();
                     // The answer is a regular uplink. Clip it to what the
                     // current DR leaves for the FRMPayload.
-                    scheduler.stage_certification(buf);
+                    answers.stage_certification(buf);
                     return Response::CertificationAnswerSent;
                 }
                 RxAppCntReq(..) => {
@@ -130,7 +130,7 @@ impl Certification {
                     let mut ans = lorawan::certification::RxAppCntAnsCreator::new();
                     ans.set_rx_app_cnt(rx_app_cnt);
                     buf.extend_from_slice(ans.build()).unwrap();
-                    scheduler.stage_certification(buf);
+                    answers.stage_certification(buf);
                     return Response::CertificationAnswerSent;
                 }
                 // MAC layer

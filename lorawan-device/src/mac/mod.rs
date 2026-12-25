@@ -35,6 +35,7 @@ pub(crate) mod uplink;
 pub(crate) mod certification;
 #[cfg(feature = "multicast")]
 pub(crate) mod multicast;
+pub(crate) mod pending_answers;
 pub(crate) mod scheduler;
 
 #[derive(Copy, Clone, Debug)]
@@ -171,8 +172,8 @@ pub(crate) struct Mac {
     /// 1.0.4 join anti-replay counters; `None` keeps the 1.0.2 behavior (random
     /// DevNonce, no JoinNonce check). Set only when a persistent store backs them.
     identity: Option<PersistentIdentity>,
-    /// The uplink scheduler, keeping track of the join airtime budget and
-    /// storing the pending package answers.
+    /// The uplink scheduler, keeping track of the join airtime budget
+    /// and the duty-cycle timing.
     scheduler: scheduler::Scheduler,
     #[cfg(feature = "certification")]
     certification: certification::Certification,
@@ -402,7 +403,7 @@ impl Mac {
 
         // A pending package answer replaces the application data, so
         // estimate whichever frame is actually sent.
-        let frame_len = match self.scheduler.pending_package_answer_len() {
+        let frame_len = match self.pending_package_answer_len() {
             Some(len) => {
                 Self::estimated_frame_len(1, len, self.pending_mac_commands(), max_mac_payload_len)
             }
@@ -416,7 +417,7 @@ impl Mac {
         // An oversized payload can never go out, so reject it here rather than
         // let the duty-cycle walk report a backoff of up to u32::MAX. Skipped
         // when a package answer replaces the payload.
-        if self.scheduler.pending_package_answer_len().is_none()
+        if self.pending_package_answer_len().is_none()
             && frame_len > max_mac_payload_len as usize + MHDR_LEN + MIC_LEN
         {
             return Err(Error::PayloadTooLarge);
@@ -511,13 +512,16 @@ impl Mac {
     /// Take the pending package answer uplink, if any.
     /// Certification (FPort 224) takes priority over multicast setup (FPort 200).
     fn take_pending_package_uplink(&mut self) -> Option<(u8, heapless::Vec<u8, 256>)> {
+        #[cfg(any(feature = "certification", feature = "multicast"))]
+        let session = self.get_session_mut()?;
         #[cfg(feature = "certification")]
-        if let Some(data) = self.scheduler.take_due_certification() {
+        if let Some(data) = session.answers.take_due_certification() {
             return Some((certification::CERTIFICATION_PORT, data));
         }
         #[cfg(feature = "multicast")]
-        if let Some(data) = self.scheduler.take_due_multicast_setup() {
-            return Some((self.multicast.remote_setup_port(), data));
+        if let Some(data) = session.answers.take_due_multicast_setup() {
+            let setup_port = self.multicast.remote_setup_port();
+            return Some((setup_port, data));
         }
         None
     }
@@ -528,7 +532,7 @@ impl Mac {
     pub(crate) fn drop_oversized_package_answer(&mut self) {
         let max_mac_payload_len =
             self.region.get_max_payload_length(self.configuration.data_rate, false, false);
-        while let Some(len) = self.scheduler.pending_package_answer_len() {
+        while let Some(len) = self.pending_package_answer_len() {
             let answer_frame_len =
                 Self::estimated_frame_len(1, len, self.pending_mac_commands(), max_mac_payload_len);
             if answer_frame_len > max_mac_payload_len as usize + MHDR_LEN + MIC_LEN {
@@ -542,7 +546,12 @@ impl Mac {
 
     /// Check whether a package answer is pending
     pub(crate) fn has_pending_package_answer(&self) -> bool {
-        self.scheduler.has_pending_package_answer()
+        self.get_session().is_some_and(|s| s.answers.has_pending_package_answer())
+    }
+
+    /// The payload length of the pending package answer, if any.
+    fn pending_package_answer_len(&self) -> Option<usize> {
+        self.get_session().and_then(|s| s.answers.pending_package_answer_len())
     }
 
     /// Whether a downlink confirmation staged in an RXC listen is pending.
@@ -858,7 +867,7 @@ impl Mac {
     pub(crate) fn reset(&mut self, keep_identity: bool) {
         self.state = State::Unjoined;
         self.payload_dropped = false;
-        // Drop the pending package answers with the session.
+        // Clear the join retry and the network duty cycle.
         self.scheduler.reset();
         reset_network(&mut self.region, &mut self.configuration);
         if !keep_identity {

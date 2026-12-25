@@ -135,7 +135,7 @@ impl Multicast {
     pub(crate) fn handle_setup_message(
         &mut self,
         data: &[u8],
-        scheduler: &mut super::scheduler::Scheduler,
+        answers: &mut super::pending_answers::PendingAnswers,
     ) -> Response {
         if self.mc_k_e_key.is_none() {
             return Response::NoUpdate;
@@ -204,7 +204,7 @@ impl Multicast {
             Response::NoUpdate
         } else {
             // The answers are sent on the next regular uplink.
-            scheduler.stage_multicast_setup(&answer);
+            answers.stage_multicast_setup(&answer);
             if let Some(group_id) = new_session {
                 Response::NewSession { group_id }
             } else {

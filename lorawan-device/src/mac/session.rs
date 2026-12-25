@@ -1,6 +1,7 @@
 use super::{
     FcntUp, Response, SendData,
     otaa::{DevNonce, NetworkCredentials},
+    pending_answers::PendingAnswers,
     uplink,
 };
 use crate::radio::ModulationSupport;
@@ -51,6 +52,9 @@ enum AppPayload<'a> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Session {
     pub uplink: uplink::Uplink,
+    /// Staged package answers, which go out as their own uplink.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) answers: PendingAnswers,
     pub confirmed: bool,
     pub nwkskey: NwkSKey,
     pub appskey: AppSKey,
@@ -122,6 +126,7 @@ impl Session {
             adr_ack_cnt: 0,
             retransmissions: 0,
             uplink: uplink::Uplink::default(),
+            answers: PendingAnswers::default(),
 
             #[cfg(feature = "certification")]
             override_confirmed: None,
@@ -317,7 +322,7 @@ impl Session {
                                 self.rx_app_cnt,
                                 max_frm_payload_len,
                                 handler.firmware_version(),
-                                scheduler,
+                                &mut self.answers,
                             ) {
                                 AdrBitChange(adr) => configuration.set_adr(adr),
                                 RegionalDutyCycleCtrl(enabled) => {
@@ -360,7 +365,7 @@ impl Session {
                         // port is an application port like any other.
                         #[cfg(feature = "multicast")]
                         if multicast.is_remote_setup_port(fport) && multicast.mc_k_e_key.is_some() {
-                            return multicast.handle_setup_message(data, scheduler).into();
+                            return multicast.handle_setup_message(data, &mut self.answers).into();
                         }
 
                         // heapless Vec from slice fails only if slice is too large.
@@ -1363,7 +1368,7 @@ mod tests {
         for i in 0..13u8 {
             answer.push(i).unwrap();
         }
-        mac.scheduler.stage_certification(answer);
+        mac.get_session_mut().unwrap().answers.stage_certification(answer);
 
         let mut buf: RadioBuffer<256> = RadioBuffer::new();
         mac.send::<_, 256>(
@@ -1374,6 +1379,19 @@ mod tests {
         )
         .expect("the app frame must go out, not the answer's error");
         assert!(!mac.has_pending_package_answer(), "the oversized answer must be dropped");
+    }
+
+    #[cfg(feature = "certification")]
+    #[test]
+    fn reset_drops_the_pending_answers() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        mac.get_session_mut()
+            .unwrap()
+            .answers
+            .stage_certification(heapless::Vec::from_slice(&[1u8]).unwrap());
+        mac.reset(false);
+        assert!(!mac.has_pending_package_answer());
     }
 
     #[cfg(feature = "certification")]
