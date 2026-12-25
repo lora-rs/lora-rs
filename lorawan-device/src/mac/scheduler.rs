@@ -2,30 +2,16 @@
 ///
 /// Keeps track of the TS001 §7 join airtime budget, retransmission
 /// interval and network duty-cycle silence.
-///
-/// Also acts as storage for the pending package answers:
-/// - certification (FPort 224)
-/// - multicast setup answer (FPort 200).
-///
-/// Answers are sent right away, in priority order, as their own uplink. If
-/// one is still pending when the application sends data, it replaces the
-/// data.
 use crate::region::{BandDuty, MAX_BANDS};
 use rand_core::RngCore;
 
 pub(crate) struct Scheduler {
     /// Join-cycle state (TS001 §7).
     join: Option<JoinBudget>,
-    /// Staged certification answer.
-    #[cfg(feature = "certification")]
-    certification: Option<heapless::Vec<u8, 256>>,
     /// Whether regional duty-cycle limits are enforced, toggled by the
     /// RegionalDutyCycleCtrlReq certification command.
     #[cfg(feature = "certification")]
     pub(crate) duty_cycle_enforcement: bool,
-    /// Staged multicast setup answers.
-    #[cfg(feature = "multicast")]
-    multicast_setup: Option<heapless::Vec<u8, 256>>,
     /// Regional duty-cycle ledgers, one per band seen so far.
     bands: [Option<BandLedger>; MAX_BANDS],
     /// Network-set max duty cycle (DutyCycleReq N, 0 = unlimited).
@@ -172,68 +158,11 @@ impl Scheduler {
         Self {
             join: None,
             #[cfg(feature = "certification")]
-            certification: None,
-            #[cfg(feature = "certification")]
             duty_cycle_enforcement: true,
-            #[cfg(feature = "multicast")]
-            multicast_setup: None,
             bands: [None; MAX_BANDS],
             max_duty_cycle: 0,
             network_silence: NetworkSilence::Idle,
         }
-    }
-
-    /// Stage a certification answer, replacing a previously staged one.
-    #[cfg(feature = "certification")]
-    pub(crate) fn stage_certification(&mut self, answer: heapless::Vec<u8, 256>) {
-        self.certification = Some(answer)
-    }
-
-    /// Append a multicast setup answer to the staged answers.
-    #[cfg(feature = "multicast")]
-    pub(crate) fn stage_multicast_setup(&mut self, answer: &heapless::Vec<u8, 256>) {
-        match &mut self.multicast_setup {
-            Some(staged) => staged.extend_from_slice(answer).unwrap(),
-            None => self.multicast_setup = Some(heapless::Vec::from_slice(answer).unwrap()),
-        }
-    }
-
-    /// Whether a package answer is pending
-    pub(crate) fn has_pending_package_answer(&self) -> bool {
-        #[cfg(feature = "certification")]
-        if self.certification.is_some() {
-            return true;
-        }
-        #[cfg(feature = "multicast")]
-        if self.multicast_setup.is_some() {
-            return true;
-        }
-        false
-    }
-
-    /// The payload length of the pending package answer, if any.
-    pub(crate) fn pending_package_answer_len(&self) -> Option<usize> {
-        #[cfg(feature = "certification")]
-        if let Some(data) = &self.certification {
-            return Some(data.len());
-        }
-        #[cfg(feature = "multicast")]
-        if let Some(data) = &self.multicast_setup {
-            return Some(data.len());
-        }
-        None
-    }
-
-    /// Take the staged certification answer, if any.
-    #[cfg(feature = "certification")]
-    pub(crate) fn take_due_certification(&mut self) -> Option<heapless::Vec<u8, 256>> {
-        self.certification.take()
-    }
-
-    /// Take the staged multicast setup answers, if any.
-    #[cfg(feature = "multicast")]
-    pub(crate) fn take_due_multicast_setup(&mut self) -> Option<heapless::Vec<u8, 256>> {
-        self.multicast_setup.take()
     }
 
     /// Enable or disable regional duty-cycle enforcement.
@@ -242,14 +171,10 @@ impl Scheduler {
         self.duty_cycle_enforcement = enabled;
     }
 
-    /// Drop the pending package answers on a session reset.
-    /// Join budget survives, it is device state, not session state.
+    /// Clear the join retry and the network's max duty cycle on a session
+    /// reset.
     #[cfg(any(test, feature = "certification"))]
     pub(crate) fn reset(&mut self) {
-        #[cfg(feature = "certification")]
-        self.certification.take();
-        #[cfg(feature = "multicast")]
-        self.multicast_setup.take();
         if let Some(join) = self.join.as_mut() {
             join.clear_retry();
         }
@@ -490,58 +415,7 @@ impl Scheduler {
 #[cfg(test)]
 mod test {
     use super::*;
-    #[cfg(any(feature = "certification", feature = "multicast"))]
-    use heapless::Vec;
     use rand_core::{Error as RandError, RngCore};
-
-    #[cfg(any(feature = "certification", feature = "multicast"))]
-    fn answer(bytes: &[u8]) -> Vec<u8, 256> {
-        Vec::from_slice(bytes).unwrap()
-    }
-
-    #[cfg(feature = "certification")]
-    #[test]
-    fn certification_answer_is_staged_and_taken_once() {
-        let mut scheduler = Scheduler::new();
-        assert!(scheduler.take_due_certification().is_none());
-        scheduler.stage_certification(answer(&[1, 2, 3]));
-        assert_eq!(scheduler.take_due_certification(), Some(answer(&[1, 2, 3])));
-        assert!(scheduler.take_due_certification().is_none());
-    }
-
-    #[cfg(feature = "certification")]
-    #[test]
-    fn certification_answer_replaces_the_previously_staged_one() {
-        let mut scheduler = Scheduler::new();
-        scheduler.stage_certification(answer(&[1]));
-        scheduler.stage_certification(answer(&[2, 3]));
-        assert_eq!(scheduler.take_due_certification(), Some(answer(&[2, 3])));
-    }
-
-    #[cfg(feature = "multicast")]
-    #[test]
-    fn multicast_setup_answers_accumulate() {
-        let mut scheduler = Scheduler::new();
-        scheduler.stage_multicast_setup(&answer(&[1]));
-        scheduler.stage_multicast_setup(&answer(&[2, 3]));
-        assert_eq!(scheduler.take_due_multicast_setup(), Some(answer(&[1, 2, 3])));
-        assert!(scheduler.take_due_multicast_setup().is_none());
-    }
-
-    #[cfg(feature = "certification")]
-    #[test]
-    fn reset_drops_the_pending_answers() {
-        let mut scheduler = Scheduler::new();
-        #[cfg(feature = "certification")]
-        scheduler.stage_certification(answer(&[1]));
-        #[cfg(feature = "multicast")]
-        scheduler.stage_multicast_setup(&answer(&[2]));
-        scheduler.reset();
-        #[cfg(feature = "certification")]
-        assert!(scheduler.take_due_certification().is_none());
-        #[cfg(feature = "multicast")]
-        assert!(scheduler.take_due_multicast_setup().is_none());
-    }
 
     const HOUR: u64 = 3_600_000;
 
