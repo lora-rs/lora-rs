@@ -180,6 +180,11 @@ impl RadioChannel {
         self.uplinks.lock().await.drain(..).collect()
     }
 
+    /// The most recent uplink, without draining the queue.
+    pub async fn peek_last_uplink(&self) -> Option<Uplink> {
+        self.uplinks.lock().await.last().cloned()
+    }
+
     /// Take the configuration of every RX window opened since the last call,
     /// in order.
     pub async fn take_window_configs(&self) -> std::vec::Vec<RxConfig> {

@@ -37,6 +37,11 @@ use lorawan::{
 #[cfg(feature = "certification")]
 use super::DeviceEvent;
 
+/// Limit for Class C join-completion retries so device in silent network
+/// eventually retries OTAA. Matches ADR acknowledgment limit.
+#[cfg(feature = "class-c")]
+pub(crate) const JOIN_COMPLETION_RETRIES: u8 = 64;
+
 /// The application payload part of an uplink frame.
 enum AppPayload<'a> {
     /// Application data on the given port.
@@ -62,6 +67,11 @@ pub struct Session {
     fcnt_down: Option<u32>,
     /// Uplinks since the last accepted downlink; used for ADRACKReq / ADR backoff.
     pub(crate) adr_ack_cnt: u32,
+    /// The Class C join completion is pending: prepared uplinks stay
+    /// confirmed until the network's first downlink.
+    #[cfg(feature = "class-c")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub(crate) class_c_join_pending: bool,
     /// Transmissions already made at the current FCntUp. Set by `Mac::send`
     /// and consumed by `rx2_complete` to implement NbTrans retransmission.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -120,6 +130,8 @@ impl Session {
             fcnt_down: None,
             fcnt_up: 0,
             adr_ack_cnt: 0,
+            #[cfg(feature = "class-c")]
+            class_c_join_pending: false,
             retransmissions: 0,
             uplink: uplink::Uplink::default(),
 
@@ -246,6 +258,12 @@ impl Session {
                 self.fcnt_down = Some(fcnt);
                 // Any accepted downlink confirms connectivity for ADR.
                 self.adr_ack_cnt = 0;
+                #[cfg(feature = "class-c")]
+                {
+                    // The network's first downlink ends the Class C join
+                    // completion.
+                    self.class_c_join_pending = false;
+                }
                 // We can safely unwrap here because we already validated the MIC
                 let decrypted = DecryptedDataPayload::decrypt_in_place(
                     bytes,
@@ -384,7 +402,17 @@ impl Session {
     ) -> Response {
         // Retransmissions reuse the prepared frame, so no FCntUp check here;
         // the session expires when the next uplink cannot be prepared.
-        let retransmit = self.retransmissions > 0 && self.retransmissions < configuration.nb_trans;
+        // Class C join completion: override the repetition bound (the network
+        // has not set NbTrans yet)
+        #[cfg(feature = "class-c")]
+        let repetition_bound = if self.class_c_join_pending {
+            JOIN_COMPLETION_RETRIES
+        } else {
+            configuration.nb_trans
+        };
+        #[cfg(not(feature = "class-c"))]
+        let repetition_bound = configuration.nb_trans;
+        let retransmit = self.retransmissions > 0 && self.retransmissions < repetition_bound;
 
         if retransmit {
             self.retransmissions += 1;
@@ -499,6 +527,12 @@ impl Session {
         let adr_ack_req = adr && self.adr_ack_cnt >= ADR_ACK_LIMIT as u32;
 
         self.confirmed = data.confirmed;
+        #[cfg(feature = "class-c")]
+        if self.class_c_join_pending {
+            // The Class C join completion: confirmed uplinks until the
+            // network's first downlink.
+            self.confirmed = true;
+        }
         #[cfg(feature = "certification")]
         if let Some(v) = self.override_confirmed {
             self.confirmed = v;

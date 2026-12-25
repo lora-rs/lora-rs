@@ -630,6 +630,25 @@ impl Mac {
         }
     }
 
+    /// Arm the Class C join completion: prepared uplinks stay confirmed
+    /// until the network's first downlink.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn arm_class_c_join_completion(&mut self) {
+        if let State::Joined(session) = &mut self.state {
+            session.class_c_join_pending = true;
+        }
+    }
+
+    /// Whether the Class C join completion is still pending: the network's
+    /// first downlink has not arrived yet.
+    #[cfg(feature = "class-c")]
+    pub(crate) fn class_c_join_pending(&self) -> bool {
+        match &self.state {
+            State::Joined(session) => session.class_c_join_pending,
+            _ => false,
+        }
+    }
+
     /// Prepare a data uplink frame for `send_data` into `buf`. Consumes the next
     /// FCntUp and returns it with whether the application payload was dropped.
     fn prepare_frame<const N: usize>(

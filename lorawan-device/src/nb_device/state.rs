@@ -168,6 +168,9 @@ impl Idle {
         let response = match event {
             // tolerate unexpected timeout
             Event::Join(creds) => match mac.join_otaa::<RNG, N>(rng, creds, buf, None) {
+                Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                    IntermediateResponse::EarlyReturn(Ok(Response::DutyCycleBackoff(remaining_ms)))
+                }
                 Err(e) => IntermediateResponse::EarlyReturn(Err(e.into())),
                 Ok((tx_config, rx_windows, dev_nonce)) => IntermediateResponse::RadioTx((
                     Frame::Join,
@@ -185,6 +188,11 @@ impl Idle {
                 match tx_config {
                     Err(mac::Error::SessionExpired) => {
                         IntermediateResponse::EarlyReturn(Ok(Response::SessionExpired))
+                    }
+                    Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                        IntermediateResponse::EarlyReturn(Ok(Response::DutyCycleBackoff(
+                            remaining_ms,
+                        )))
                     }
                     Err(e) => IntermediateResponse::EarlyReturn(Err(e.into())),
                     Ok((tx_config, rx_windows, fcnt_up)) => {
@@ -606,6 +614,9 @@ impl WaitingForRx {
             Ok(v) => v,
             Err(mac::Error::SessionExpired) => {
                 return (State::Idle(Idle), Ok(Response::SessionExpired));
+            }
+            Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                return (State::WaitingForRx(self), Ok(Response::DutyCycleBackoff(remaining_ms)));
             }
             Err(e) => return (State::WaitingForRx(self), Err(e.into())),
         };

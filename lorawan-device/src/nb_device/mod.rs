@@ -241,6 +241,8 @@ pub enum Response {
     NoAck,
     ReadyToSend,
     SessionExpired,
+    /// The band is busy. Wait the given ms, then join or send again.
+    DutyCycleBackoff(u32),
     RxComplete,
 }
 

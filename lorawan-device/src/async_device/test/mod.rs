@@ -117,7 +117,7 @@ async fn join_retry_moves_on_from_the_biased_subband() {
     // The immediate retry is refused until the retransmission interval elapses.
     let r = net.join(ExchangeAction::none()).await;
     let remaining = match r.response() {
-        Err(crate::async_device::Error::DutyCycleBackoff { remaining_ms }) => *remaining_ms,
+        Ok(crate::async_device::JoinResponse::DutyCycleBackoff { remaining_ms }) => *remaining_ms,
         other => panic!("expected the retry interval refusal, got {other:?}"),
     };
     net.timer().advance_ms(remaining as u64 + 1);

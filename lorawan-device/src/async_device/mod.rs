@@ -54,6 +54,12 @@ mod test;
 
 use self::radio::RxStatus;
 
+/// A join request just charged the band, so the first completion uplink
+/// may be refused. join() waits each refusal out up to this bound, then
+/// reports JoinTimeout.
+#[cfg(feature = "class-c")]
+const BACKOFF_RETRIES: u8 = 3;
+
 /// Type representing a LoRaWAN capable device.
 ///
 /// A device is bound to the following types:
@@ -103,11 +109,6 @@ where
 pub enum Error<R> {
     Radio(R),
     Mac(mac::Error),
-    /// Duty-cycle silence, network or regional, is still due.
-    /// Wait `remaining_ms` before the next transmission.
-    DutyCycleBackoff {
-        remaining_ms: u32,
-    },
     /// The non-volatile store failed a save that must complete before the stack can
     /// proceed (the DevNonce before a join request goes on the air).
     Nvm,
@@ -120,6 +121,10 @@ pub enum SendResponse {
     SessionExpired,
     NoAck,
     RxComplete,
+    /// The band is busy. Wait `remaining_ms`, then send again.
+    DutyCycleBackoff {
+        remaining_ms: u32,
+    },
     #[cfg(feature = "multicast")]
     Multicast(MulticastResponse),
 }
@@ -129,6 +134,14 @@ pub enum SendResponse {
 pub enum JoinResponse {
     JoinSuccess,
     NoJoinAccept,
+    /// The band is busy. Wait `remaining_ms`, then join again.
+    DutyCycleBackoff {
+        remaining_ms: u32,
+    },
+    /// The network never answered the Class C join completion uplinks.
+    /// Although the session stays usable, the application should join again.
+    #[cfg(feature = "class-c")]
+    JoinTimeout,
 }
 
 #[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
@@ -177,12 +190,7 @@ enum ForcedUplink {
 
 impl<R> From<mac::Error> for Error<R> {
     fn from(e: mac::Error) -> Self {
-        match e {
-            mac::Error::DutyCycleBackoff { remaining_ms } => {
-                Error::DutyCycleBackoff { remaining_ms }
-            }
-            e => Error::Mac(e),
-        }
+        Error::Mac(e)
     }
 }
 
@@ -557,17 +565,26 @@ where
     ///
     /// Repeatedly calling join using OTAA will result in a new LoRaWAN session to be created.
     ///
-    /// Note that for a Class C enabled device, you must repeatedly send *confirmed* uplink until
-    /// LoRaWAN Network Server (LNS) confirmation after joining.
+    /// A Class C enabled device completes its join automatically: its
+    /// uplinks repeat until the network's first downlink arrives. When no
+    /// downlink arrives within the repetition bound, join() returns
+    /// `JoinResponse::JoinTimeout`. Although the
+    /// session stays usable, the application should start a new join.
     pub async fn join(&mut self, join_mode: &JoinMode) -> Result<JoinResponse, Error<R::PhyError>> {
         match join_mode {
             JoinMode::OTAA { deveui, appeui, appkey } => {
-                let (tx_config, rx_windows, _) = self.mac.join_otaa::<G, N>(
+                let (tx_config, rx_windows, _) = match self.mac.join_otaa::<G, N>(
                     &mut self.rng,
                     NetworkCredentials::new(*appeui, *deveui, *appkey),
                     &mut self.radio_buffer,
                     self.timer.now_ms().await,
-                )?;
+                ) {
+                    Ok(v) => v,
+                    Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                        return Ok(JoinResponse::DutyCycleBackoff { remaining_ms });
+                    }
+                    Err(e) => return Err(e.into()),
+                };
 
                 // The DevNonce must be durable before the request goes on the air;
                 // a reset after transmit would otherwise reuse it.
@@ -586,6 +603,15 @@ where
                 if matches!(response, mac::Response::JoinSuccess) {
                     // The next join rejects an accept repeating this JoinNonce.
                     persist_identity(&mut self.store, &self.mac).await?;
+                    #[cfg(feature = "class-c")]
+                    if self.class_c() {
+                        // A Class C device completes its join with confirmed
+                        // uplinks until the network's first downlink.
+                        self.mac.arm_class_c_join_completion();
+                        if !self.send_join_completion_uplink().await {
+                            return Ok(JoinResponse::JoinTimeout);
+                        }
+                    }
                 }
                 Ok(response.into())
             }
@@ -615,7 +641,7 @@ where
     /// go on air until the silence its predecessor owes has passed, and this
     /// grows with the MaxDutyCycle set by DutyCycleReq. When silence is already
     /// due at call time, `send` does not wait and returns
-    /// `Error::DutyCycleBackoff { remaining_ms }` to the application, which
+    /// `SendResponse::DutyCycleBackoff { remaining_ms }`. The application
     /// should retry once that period has elapsed.
     ///
     /// After the last confirmed attempt, `send` waits `RETRANSMIT_TIMEOUT` before
@@ -654,6 +680,9 @@ where
             Ok(v) => v,
             // The FCntUp counter is full, no further uplink can be prepared.
             Err(mac::Error::SessionExpired) => return Ok(SendResponse::SessionExpired),
+            Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                return Ok(SendResponse::DutyCycleBackoff { remaining_ms });
+            }
             Err(e) => return Err(e.into()),
         };
         self.payload_dropped = self.mac.take_payload_dropped();
@@ -666,6 +695,50 @@ where
             mac::Response::NoUpdate => SendResponse::RxComplete,
             response => response.into(),
         })
+    }
+
+    /// The network waits for the first uplink before it sends a
+    /// downlink. The completion uplink goes out immediately and repeats
+    /// until the network's first downlink arrives or the join-completion
+    /// bound runs out.
+    ///
+    /// Returns whether the network's first downlink ended the completion.
+    /// A join request just charged the band, so the first attempt may be
+    /// refused. join() waits each refusal out, up to the backoff bound.
+    #[cfg(feature = "class-c")]
+    async fn send_join_completion_uplink(&mut self) -> bool {
+        let empty = SendData { data: &[], fport: 0, confirmed: true };
+        let mut backoffs = 0;
+        let (tx_config, rx_windows) = loop {
+            match self.mac.send::<G, N>(
+                &mut self.rng,
+                &mut self.radio_buffer,
+                &empty,
+                self.timer.now_ms().await,
+            ) {
+                Ok((tx_config, rx_windows, _)) => break (tx_config, rx_windows),
+                Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                    if backoffs >= BACKOFF_RETRIES {
+                        debug!("Class C join completion uplink deferred: the band is still full");
+                        return false;
+                    }
+                    backoffs += 1;
+                    debug!("Class C join completion uplink: waiting {} ms", remaining_ms);
+                    self.timer.delay_ms(u64::from(remaining_ms)).await;
+                }
+                Err(error) => {
+                    debug!("Class C join completion uplink not prepared: {:?}", error);
+                    return false;
+                }
+            }
+        };
+        self.retransmit_buffer.clear();
+        self.retransmit_buffer.extend_from_slice(self.radio_buffer.as_ref_for_read()).unwrap();
+        if self.run_uplink_cycle(tx_config, rx_windows, None).await.is_err() {
+            debug!("Class C join completion uplink failed");
+        }
+        // Network responded: Class C join completed.
+        !self.mac.class_c_join_pending()
     }
 
     /// Send a pending staged answer or immediate ack as a forced uplink,
