@@ -15,14 +15,16 @@ use super::{
     timer::{TimerChannel, TimerKind},
 };
 use crate::DeviceHandler;
-use crate::async_device::{Error, JoinResponse, SendResponse, radio::RxConfig};
+use crate::async_device::{Error, JoinMode, JoinResponse, SendResponse, radio::RxConfig};
 use crate::nvm::{NoNvm, NonVolatileStoreSync};
 use crate::test_util::{Uplink, get_dev_addr, get_key, get_network_crypto, get_otaa_credentials};
 use crate::{AppSKey, NwkSKey};
 use core::num::NonZeroU8;
 use lorawan::creator::{DataFrame, JoinAccept, Payload};
 use lorawan::default_crypto::{DefaultCrypto, DefaultNetworkCrypto};
-use lorawan::parser::{CfList, DataFrameType, JoinNonce, NetId};
+use lorawan::parser::{
+    CfList, DataFrameType, DecryptedJoinAcceptPayload, DevNonce, JoinNonce, NetId,
+};
 use lorawan::types::DLSettings;
 use rand_core::{OsRng, RngCore};
 use std::future::Future;
@@ -63,6 +65,22 @@ impl SessionKeys {
             Some(session) => Self { nwk: *session.nwkskey(), app: *session.appskey() },
             // No session yet: the one a join creates is not known in advance.
             None => Self { nwk: NwkSKey::from(get_key()), app: AppSKey::from(get_key()) },
+        }
+    }
+
+    /// The keys a JoinAccept derives: the device decrypts it with the AppKey
+    /// and derives the session keys with the join request's DevNonce.
+    fn from_join_accept(bytes: &mut [u8], dev_nonce: DevNonce) -> Self {
+        let appkey = match get_otaa_credentials() {
+            JoinMode::OTAA { appkey, .. } => appkey,
+            _ => unreachable!("the test credentials are OTAA"),
+        };
+        let crypto = DefaultCrypto::new(appkey.inner());
+        let decrypt = DecryptedJoinAcceptPayload::check_mic_and_decrypt_in_place(bytes, &crypto)
+            .expect("the JoinAccept the device accepts decrypts");
+        Self {
+            nwk: decrypt.derive_nwkskey(dev_nonce, &crypto),
+            app: decrypt.derive_appskey(dev_nonce, &crypto),
         }
     }
 }
@@ -303,6 +321,16 @@ where
         let fcnt = self.fcnt_down;
         let mut buf = [0u8; 256];
         let len = pkt.build(&mut buf, fcnt, &self.keys);
+        // The JoinAccept gives the device new session keys, so re-derive them
+        // or the device drops the harness's downlinks. The derivation decrypts
+        // in place, so run it on a copy: the radio needs the original frame.
+        if let PktKind::JoinAccept { bad_mic: false, .. } = pkt.0
+            && let Some(uplink) = self.radio.peek_last_uplink().await
+        {
+            let dev_nonce = super::nvm::dev_nonce(&uplink);
+            let mut join_accept = buf[..len].to_vec();
+            self.keys = SessionKeys::from_join_accept(&mut join_accept, dev_nonce.into());
+        }
         self.radio.handle_frame(buf[..len].to_vec()).await;
         if pkt.consumes_fcnt_down() {
             self.fcnt_down += 1;
@@ -713,7 +741,17 @@ impl JoinResult {
         }
     }
 
-    /// Assert the join timed out.
+    /// Assert the join timed out: the network never answered the join
+    /// completion uplinks.
+    #[cfg(feature = "class-c")]
+    pub fn expect_join_timeout(&self) {
+        match &self.response {
+            Ok(JoinResponse::JoinTimeout) => {}
+            other => panic!("expected JoinTimeout, got {other:?}"),
+        }
+    }
+
+    /// Assert the network did not answer the join request.
     pub fn expect_no_join_accept(&self) {
         match &self.response {
             Ok(JoinResponse::NoJoinAccept) => {}

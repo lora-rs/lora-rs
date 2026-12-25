@@ -310,7 +310,9 @@ async fn class_c_join_sends_a_confirmed_uplink_without_application_data() {
     device.enable_class_c();
     let mut net = Net::new(radio, timer, device).await;
 
-    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    // Window 1 answers the join. Window 2 ACKs the completion uplink.
+    let r =
+        net.join(ExchangeAction::rx1(Pkt::join_accept()).in_window(2, Pkt::empty().ack())).await;
     r.expect_joined();
     util::assert_join_request(r.uplink(0));
     let first_data = r
@@ -318,6 +320,12 @@ async fn class_c_join_sends_a_confirmed_uplink_without_application_data() {
         .get(1)
         .expect("Class C join returned without sending a data uplink after Join-Accept");
     assert!(uplink_is_confirmed(first_data), "the first data uplink must be confirmed");
+    assert_eq!(
+        r.uplinks().len(),
+        2,
+        "the completion stops at the network's first downlink, got {:?}",
+        r.uplinks().len()
+    );
 }
 
 /// After joining with Class C enabled, the device's uplinks are confirmed
@@ -329,8 +337,10 @@ async fn class_c_join_completion_confirms_uplinks_until_the_first_downlink() {
     device.enable_class_c();
     let mut net = Net::new(radio, timer, device).await;
 
+    // The network never answers the completion uplinks:
+    // the join reports the timeout and the completion stays pending.
     let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
-    r.expect_joined();
+    r.expect_join_timeout();
 
     // The application asks for unconfirmed, but the join completion
     // overrides it. No downlink arrives, so the confirmed uplink is not
@@ -381,12 +391,64 @@ async fn class_c_rejoin_rearms_the_join_completion() {
     device.enable_class_c();
     let mut net = Net::new(radio, timer, device).await;
 
+    // The network answers neither join, so both report the timeout. The completion
+    // stays pending through the rejoin.
     let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
-    r.expect_joined();
+    r.expect_join_timeout();
     let r = net.join(ExchangeAction::rx1(Pkt::join_accept().join_nonce(2))).await;
-    r.expect_joined();
+    r.expect_join_timeout();
 
     let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::none()).await;
     r.expect_no_ack();
     assert!(uplink_is_confirmed(r.uplink(0)), "the rejoin completes with confirmed uplinks again");
+}
+
+/// The network answers the join but never the completion:
+/// the repetitions run to the bound and the join reports the timeout.
+#[tokio::test]
+async fn class_c_join_completion_repeats_until_the_bound() {
+    let (radio, timer, mut device) = util::setup();
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_join_timeout();
+
+    let uplinks = r.uplinks();
+    // The join request plus the completion repetitions.
+    assert_eq!(uplinks.len(), 65, "the repetitions run to the bound");
+    for (i, uplink) in uplinks[1..].iter().enumerate() {
+        assert!(uplink_is_confirmed(uplink), "repetition {i} must be confirmed");
+        let Ok(lorawan::parser::PhyPayload::Data(data)) = lorawan::parser::parse(uplink.data())
+        else {
+            panic!("expected a data frame");
+        };
+        assert_eq!(data.fhdr().fcnt(), 0, "repetition {i} must keep the FCntUp");
+    }
+    // The repetitions hop channels.
+    let first = uplinks[1].tx_config().rf.frequency;
+    assert!(
+        uplinks[2..].iter().any(|u| u.tx_config().rf.frequency != first),
+        "the repetitions must hop channels"
+    );
+}
+
+/// The network's first downlink may arrive in RXC during a repetition wait
+/// instead of RX1 or RX2. It ends the completion like any downlink.
+#[tokio::test]
+async fn class_c_join_completion_ends_on_an_rxc_downlink() {
+    let (radio, timer, mut device) = util::setup();
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    // Window 1 answers the join request. The completion uplink gets no
+    // answer in its windows, but the network's downlink in RXC during the
+    // repetition wait (after window 3, the completion's RX2) ends it.
+    let action = ExchangeAction::rx1(Pkt::join_accept()).rxc_after(3, class_c_downlink());
+    let r = net.join(action).await;
+    r.expect_joined();
+    assert_eq!(r.uplinks().len(), 2, "the completion stops at the first downlink");
+    let downlink = net.device().take_downlink().unwrap();
+    assert_eq!(downlink.data, [1, 2, 3]);
+    assert_eq!(downlink.fport, 3);
 }
