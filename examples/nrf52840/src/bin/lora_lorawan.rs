@@ -17,7 +17,9 @@ use lora_phy::iv::GenericSx126xInterfaceVariant;
 use lora_phy::lorawan_radio::LorawanRadio;
 use lora_phy::sx126x::{self, Sx1262, Sx126x, TcxoCtrlVoltage};
 use lora_phy::LoRa;
-use lorawan_device::async_device::{region, Device, EmbassyTimer, Error, JoinMode, JoinResponse};
+use lorawan_device::async_device::{
+    region, Device, EmbassyTimer, JoinMode, JoinResponse, SendResponse,
+};
 use lorawan_device::{AppEui, AppKey, DevEui};
 use rand::Rng as _;
 use {defmt_rtt as _, panic_probe as _};
@@ -102,7 +104,7 @@ async fn main(_spawner: Spawner) {
             info!("LoRaWAN network joined");
             break;
         }
-        if let Err(Error::DutyCycleBackoff { remaining_ms }) = &join_result {
+        if let Ok(JoinResponse::DutyCycleBackoff(remaining_ms)) = &join_result {
             // Wait the reported backoff window, then retry.
             info!("Join backoff: retrying in {} ms", remaining_ms);
             Timer::after(Duration::from_millis(u64::from(*remaining_ms))).await;
@@ -122,6 +124,12 @@ async fn main(_spawner: Spawner) {
         let data = counter.to_be_bytes();
         info!("Sending uplink {}", counter);
         let result = device.send(&data, 1, false).await;
+        if let Ok(SendResponse::DutyCycleBackoff(remaining_ms)) = &result {
+            // Wait the reported backoff window, then retry the same payload.
+            info!("Send backoff: retrying in {} ms", remaining_ms);
+            Timer::after(Duration::from_millis(u64::from(*remaining_ms))).await;
+            continue;
+        }
         info!("Uplink result: {:?}", result);
         if device.take_payload_dropped() {
             warn!("Application payload was dropped because pending MAC answers did not fit in FOpts");

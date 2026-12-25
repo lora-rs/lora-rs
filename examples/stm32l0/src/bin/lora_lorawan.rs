@@ -96,5 +96,5 @@ async fn main(_spawner: Spawner) {
         .await
         .unwrap();
 
-    info!("LoRaWAN network joined: {:?}", resp);
+    info!("Join response: {:?}", resp);
 }

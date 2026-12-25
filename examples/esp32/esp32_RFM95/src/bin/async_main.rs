@@ -34,7 +34,7 @@ use lora_phy::{
 };
 
 use lorawan_device::{
-    async_device::{region, Device, EmbassyTimer, JoinMode},
+    async_device::{region, Device, EmbassyTimer, JoinMode, JoinResponse, SendResponse},
     AppEui, AppKey, DevEui,
 };
 
@@ -108,12 +108,17 @@ async fn main(_spawner: Spawner) {
 
         match response {
             Ok(response) => match response {
-                lorawan_device::async_device::JoinResponse::JoinSuccess => {
+                JoinResponse::JoinSuccess => {
                     info!("LoRaWAN network joined succesfully!");
                     break;
                 }
-                lorawan_device::async_device::JoinResponse::NoJoinAccept => {
+                JoinResponse::NoJoinAccept => {
                     error!("No join accept from LoRaWAN network");
+                }
+                JoinResponse::DutyCycleBackoff(remaining_ms) => {
+                    info!("Duty cycle backoff: retrying in {} ms", remaining_ms);
+                    Delay.delay_ms(remaining_ms);
+                    continue;
                 }
             },
             Err(err) => {
@@ -132,6 +137,11 @@ async fn main(_spawner: Spawner) {
         let buffer = counter.to_be_bytes();
 
         let result = device.send(&buffer, 1, true).await;
+        if let Ok(SendResponse::DutyCycleBackoff(remaining_ms)) = &result {
+            info!("Duty cycle backoff: retrying in {} ms", remaining_ms);
+            Delay.delay_ms(*remaining_ms);
+            continue;
+        }
         info!("{}", result);
 
         counter += 1;

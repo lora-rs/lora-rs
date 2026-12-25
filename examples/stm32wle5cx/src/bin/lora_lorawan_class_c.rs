@@ -20,7 +20,7 @@ use embassy_sync::{
     blocking_mutex::raw::ThreadModeRawMutex,
     channel::{Channel, Receiver, Sender},
 };
-use embassy_time::Delay;
+use embassy_time::{Delay, Duration, Timer};
 
 use lora_phy::LoRa;
 use lora_phy::lorawan_radio::LorawanRadio;
@@ -115,6 +115,12 @@ async fn lora_task(
             info!("LoRaWAN network joined");
             break;
         }
+        if let Ok(JoinResponse::DutyCycleBackoff(remaining_ms)) = &join_result {
+            // Wait the reported backoff window, then retry.
+            info!("Join backoff: retrying in {} ms", remaining_ms);
+            Timer::after(Duration::from_millis(u64::from(*remaining_ms))).await;
+            continue;
+        }
         info!("Join failed: {:?}. Retrying...", join_result);
     }
 
@@ -124,6 +130,12 @@ async fn lora_task(
     loop {
         info!("Sending uplink...");
         let result = device.send(&[0x01, 0x02, 0x03, 0x04], 1, true).await;
+        if let Ok(SendResponse::DutyCycleBackoff(remaining_ms)) = &result {
+            // Wait the reported backoff window, then retry the same payload.
+            info!("Send backoff: retrying in {} ms", remaining_ms);
+            Timer::after(Duration::from_millis(u64::from(*remaining_ms))).await;
+            continue;
+        }
         if let Ok(SendResponse::DownlinkReceived(_)) = result {
             // After an uplink with Class C enabled, it is important to check for multiple downlinks.
             // It is theoretically possible to receive a Class A downlink and any number of Class C
