@@ -888,6 +888,12 @@ impl Mac {
         !self.certification.port_disabled()
     }
 
+    /// Uplink periodicity requested through the certification protocol, in seconds.
+    #[cfg(feature = "certification")]
+    pub(crate) fn override_periodicity(&self) -> Option<u16> {
+        self.certification.override_periodicity()
+    }
+
     /// Handles a received RF frame during RXC window. Returns None if unparseable, fails decryption,
     /// or fails MIC verification. Upon successful data rx, provides Response::DownlinkReceived.
     /// User must later call `take_downlink()` on the device to get the application data.
@@ -1119,9 +1125,6 @@ pub(crate) enum DeviceEvent {
     ResetDevice,
     /// Drop the current session, forcing an OTAA device to rejoin the network.
     ResetMac,
-    TxPeriodicityChange {
-        periodicity: Option<u16>,
-    },
     /// DutFPort224DisableReq, seen by the session layer only; the MAC closes the port
     /// and reports it as `ResetDevice`.
     DisableFPort224,

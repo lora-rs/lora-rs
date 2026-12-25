@@ -122,7 +122,9 @@ async fn txframectrlreq_no_change() {
 async fn dut_join_req_resets_the_mac() {
     let (radio, timer, device) = util::setup_with_session();
     let mut net = Net::new(radio, timer, device).await;
-    net.device().override_periodicity = Some(5);
+    // A periodicity request survives a MAC reset.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("0601"))).await;
+    r.expect_rx_complete();
 
     let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("02"))).await;
     r.expect_rx_complete();
@@ -159,9 +161,11 @@ async fn dut_versions_with_nvm_reports_lorawan_1_0_4() {
 async fn dut_reset_req_resets_the_device() {
     let (radio, timer, device) = util::setup_with_session_and_handler(TestHandler::default());
     let mut net = Net::new(radio, timer, device).await;
-    net.device().override_periodicity = Some(5);
     net.device().set_adr(false);
     net.device().set_datarate(DR::_3).unwrap();
+    // A device reset clears a periodicity request.
+    let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("0601"))).await;
+    r.expect_rx_complete();
 
     let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("01"))).await;
     r.expect_rx_complete();
@@ -251,7 +255,7 @@ async fn tx_periodicity_change_overrides_the_uplink_period() {
     let r = net.exchange(&[1, 2, 3], 3, false, ExchangeAction::rx1(Pkt::cp_cmd("0601"))).await;
     r.expect_rx_complete();
 
-    assert_eq!(net.device().override_periodicity, Some(5));
+    assert_eq!(net.device().get_override_periodicity(), Some(5));
 }
 
 #[tokio::test]

@@ -344,11 +344,6 @@ impl Session {
                                         self.override_confirmed = ftype
                                     }
                                 }
-                                TxPeriodicityChange(periodicity) => {
-                                    return Response::DeviceHandler(
-                                        DeviceEvent::TxPeriodicityChange { periodicity },
-                                    );
-                                }
                                 SwitchClass(class) => {
                                     debug!("SwitchClassReq: class {}", class);
                                     return Response::DeviceHandler(DeviceEvent::SwitchClass(
