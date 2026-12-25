@@ -59,13 +59,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
     panicked past the radio buffer
   - `mac::Error::DataOnFPortZero` when the application sends data on FPort 0,
     reserved for MAC commands
-  - `mac::Error::DutyCycleBackoff { remaining_ms }` when the band budget of
-    the frame's band is exhausted
 - Breaking: `join()` reports new error variants:
   - `mac::Error::DevNonceExhausted` when the persisted DevNonce counter
     reaches `u16::MAX`, so the identity can no longer join
-  - `mac::Error::DutyCycleBackoff { remaining_ms }` while join retransmission
-    backoff is due
+- Breaking: add `SendResponse::DutyCycleBackoff` and
+  `JoinResponse::DutyCycleBackoff`, returned when a `send()` or `join()` is
+  refused by duty-cycle silence. They carry the remaining milliseconds, and
+  the application waits them out before retrying
 - Move to Rust edition 2024 (requires Rust 1.85+)
 - Add per-datarate receive-window timing to the async radio interface
 - Deprecate NewSKey in favor of more commonly used NwkSKey

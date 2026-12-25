@@ -13,11 +13,11 @@ use embassy_stm32::rng::{self, Rng};
 use embassy_stm32::spi::Spi;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, dma, peripherals};
-use embassy_time::Delay;
+use embassy_time::{Delay, Duration, Timer};
 use lora_phy::LoRa;
 use lora_phy::lorawan_radio::LorawanRadio;
 use lora_phy::sx126x::{self, Stm32wl, Sx126x, TcxoCtrlVoltage};
-use lorawan_device::async_device::{Device, EmbassyTimer, JoinMode, region};
+use lorawan_device::async_device::{Device, EmbassyTimer, JoinMode, JoinResponse, region};
 use lorawan_device::{AppEui, AppKey, DevEui};
 use {defmt_rtt as _, panic_probe as _};
 
@@ -98,6 +98,17 @@ async fn main(_spawner: Spawner) {
             }
         };
 
-        info!("LoRaWAN network joined: {:?}", resp);
+        match resp {
+            JoinResponse::JoinSuccess => {
+                info!("LoRaWAN network joined");
+                break;
+            }
+            JoinResponse::NoJoinAccept => error!("No join accept from the network"),
+            JoinResponse::DutyCycleBackoff(remaining_ms) => {
+                // Wait the reported backoff window, then retry.
+                info!("Join backoff: retrying in {} ms", remaining_ms);
+                Timer::after(Duration::from_millis(u64::from(remaining_ms))).await;
+            }
+        }
     }
 }
