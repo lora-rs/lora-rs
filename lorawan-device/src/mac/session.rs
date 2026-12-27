@@ -15,7 +15,7 @@ use lorawan::maccommandcreator::{
     DevStatusAnsCreator, DlChannelAnsCreator, DutyCycleAnsCreator, LinkADRAnsCreator,
     NewChannelAnsCreator, RXParamSetupAnsCreator, RXTimingSetupAnsCreator,
 };
-use lorawan::maccommands::DownlinkMacCommand;
+use lorawan::maccommands::{DownlinkMacCommand, LinkADRReqPayload};
 use lorawan::maccommands::{
     MacCommands, SerializableMacCommand, parse_downlink_mac_commands, parse_uplink_mac_commands,
 };
@@ -32,7 +32,7 @@ use lorawan::{
             fhdr::{FHDR_MIN_LEN, FOPTS_MAX_LEN},
         },
     },
-    types::DR,
+    types::{ChannelMask, DR},
 };
 
 #[cfg(feature = "certification")]
@@ -620,12 +620,11 @@ impl Session {
         scheduler: &mut super::scheduler::Scheduler,
     ) {
         use DownlinkMacCommand::*;
-        let mut channel_mask = region.channel_mask_get();
-        let mut channel_mask_valid = true;
         // The iterator is fused after the first malformed command, so this
         // processes the leading well-formed prefix of the stream.
         let mut cmd_iter = cmds.filter_map(Result::ok).peekable();
-        let mut num_adrreq = 0;
+        // Contiguous LinkADRReq commands form one atomic block.
+        let mut adr_block: Option<LinkAdrReqBlock> = None;
         while let Some(cmd) = cmd_iter.next() {
             match cmd {
                 DevStatusReq(..) => {
@@ -646,79 +645,25 @@ impl Session {
                     self.uplink.add_mac_command(cmd);
                 }
                 LinkADRReq(payload) => {
-                    // Contiguous LinkADRReq commands shall be processed in the
-                    // order present in the downlink frame as a single atomic block
-                    // command. For each command channel_mask is processed until
-                    // reaching the last command of the block, when it's verified.
-                    //
-                    // DataRate, TxPower and NbTrans are processed only from the
-                    // last LinkADRReq command.
-                    //
-                    // Number of LinkADRAns must match the number of LinkADRReq
-                    // commands.
-                    num_adrreq += 1;
+                    adr_block
+                        .get_or_insert_with(|| LinkAdrReqBlock::new(region.channel_mask_get()))
+                        .push(region, &payload);
 
-                    if region
-                        .channel_mask_update(
-                            &mut channel_mask,
-                            payload.redundancy().channel_mask_control(),
-                            payload.channel_mask(),
-                        )
-                        .is_none()
-                    {
-                        channel_mask_valid = false;
-                    }
-
-                    // Check whether LinkADRReq commands continue...
+                    // A following LinkADRReq command extends the block.
                     if let Some(LinkADRReq(..)) = cmd_iter.peek() {
                         continue;
                     }
 
-                    // ..if not, handle DataRate, TxPower and NbTrans and
-                    // validate channel_mask.
-
-                    // Handle DataRate
-                    let certified = region.certified_datarates(support, false);
-                    let dr = match payload.data_rate() {
-                        DR::_15 => Some(configuration.data_rate),
-                        n => (certified & (1u16 << n as u8) != 0).then_some(n),
-                    };
-                    // Handle TxPower
-                    let pw = match payload.tx_power() {
-                        DR::_15 => Some(configuration.tx_power),
-                        p => region.check_tx_power(p as u8),
-                    };
-                    // Handle NbTrans: a redundancy nibble of 0 means the
-                    // default of 1 transmission; 1..=15 is the number of
-                    // transmissions as-is.
-                    let nb_trans = payload.redundancy().number_of_transmissions().max(1);
-
-                    let cm_ack = channel_mask_valid
-                        && region.channel_mask_validate_for_link_adr(&channel_mask, dr);
-                    // The data rate is accepted only if it is defined and at
-                    // least one enabled channel supports it.
-                    let dr_ack = dr.is_some()
-                        && (!cm_ack || region.channel_mask_validate(&channel_mask, dr));
-                    if cm_ack
-                        && dr_ack
-                        && let (Some(dr), Some(pw)) = (dr, pw)
-                    {
-                        configuration.data_rate = dr;
-                        configuration.tx_power = pw;
-                        configuration.nb_trans = nb_trans;
-                        region.channel_mask_set(channel_mask.clone());
-                    }
-                    // Add matching number of LinkADRAns responses
-                    for _ in 0..num_adrreq {
+                    // Validate, apply and answer the block.
+                    let block = adr_block.take().unwrap();
+                    let (cm_ack, dr_ack, tp_ack) = block.finish(region, configuration, support);
+                    for _ in 0..block.count {
                         let mut cmd = LinkADRAnsCreator::new();
                         cmd.set_channel_mask_ack(cm_ack)
                             .set_data_rate_ack(dr_ack)
-                            .set_tx_power_ack(pw.is_some());
+                            .set_tx_power_ack(tp_ack);
                         self.uplink.add_mac_command(cmd);
                     }
-                    num_adrreq = 0;
-                    channel_mask_valid = true;
-                    channel_mask = region.channel_mask_get();
                 }
                 LinkCheckAns(payload) => {
                     self.link_check_answer = Some(super::LinkCheckAnswer {
@@ -807,6 +752,94 @@ impl Session {
         if let Some(datarate) = datarate {
             configuration.data_rate = datarate;
         }
+    }
+}
+
+/// A block of contiguous LinkADRReq commands:
+/// - masks accumulate
+/// - DataRate, TxPower and NbTrans come from the last command
+/// - block applies only when every part validates
+struct LinkAdrReqBlock {
+    /// Commands in the block, and LinkADRAns to send.
+    count: usize,
+    /// Mask accumulated across the block.
+    channel_mask: ChannelMask<9>,
+    /// False once the region rejects a command's mask control.
+    mask_valid: bool,
+    /// DataRate of the last command; DR15 keeps the current rate.
+    data_rate: DR,
+    /// TxPower of the last command; DR15 keeps the current power.
+    tx_power: DR,
+    /// Transmissions per FCntUp of the last command, floored at 1.
+    nb_trans: u8,
+}
+
+impl LinkAdrReqBlock {
+    /// Start a block from the region's current channel mask.
+    fn new(channel_mask: ChannelMask<9>) -> Self {
+        Self {
+            count: 0,
+            channel_mask,
+            mask_valid: true,
+            data_rate: DR::_15,
+            tx_power: DR::_15,
+            nb_trans: 1,
+        }
+    }
+
+    /// Add one command: fold in its mask and fields.
+    /// A rejected mask control invalidates the block's mask.
+    fn push(&mut self, region: &region::Configuration, payload: &LinkADRReqPayload<'_>) {
+        self.count += 1;
+        if region
+            .channel_mask_update(
+                &mut self.channel_mask,
+                payload.redundancy().channel_mask_control(),
+                payload.channel_mask(),
+            )
+            .is_none()
+        {
+            self.mask_valid = false;
+        }
+        self.data_rate = payload.data_rate();
+        self.tx_power = payload.tx_power();
+        // A zero nibble means one transmission.
+        self.nb_trans = payload.redundancy().number_of_transmissions().max(1);
+    }
+
+    /// Validate and apply the block, and report the answer bits:
+    /// mask, data rate, TX power.
+    fn finish(
+        &self,
+        region: &mut region::Configuration,
+        configuration: &mut super::Configuration,
+        support: ModulationSupport,
+    ) -> (bool, bool, bool) {
+        let certified = region.certified_datarates(support, false);
+        let dr = match self.data_rate {
+            DR::_15 => Some(configuration.data_rate),
+            n => (certified & (1u16 << n as u8) != 0).then_some(n),
+        };
+        let pw = match self.tx_power {
+            DR::_15 => Some(configuration.tx_power),
+            p => region.check_tx_power(p as u8),
+        };
+
+        let cm_ack =
+            self.mask_valid && region.channel_mask_validate_for_link_adr(&self.channel_mask, dr);
+        // Accepted only if defined and an enabled channel carries it.
+        let dr_ack =
+            dr.is_some() && (!cm_ack || region.channel_mask_validate(&self.channel_mask, dr));
+        if cm_ack
+            && dr_ack
+            && let (Some(dr), Some(pw)) = (dr, pw)
+        {
+            configuration.data_rate = dr;
+            configuration.tx_power = pw;
+            configuration.nb_trans = self.nb_trans;
+            region.channel_mask_set(self.channel_mask.clone());
+        }
+        (cm_ack, dr_ack, pw.is_some())
     }
 }
 
