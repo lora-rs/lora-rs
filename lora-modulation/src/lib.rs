@@ -253,14 +253,21 @@ impl Modulation {
     /// Time on air of a LoRaWAN frame with the given MAC payload length, in
     /// microseconds.
     ///
-    /// LoRa uses an 8-symbol preamble and an explicit header, per the
-    /// LoRaWAN frame structure.
-    ///
-    /// TODO: FSK and LR-FHSS (RP002-1.0.3 Table 110 and Figure 6)
+    /// - LoRa uses an 8-symbol preamble and an explicit header, per the
+    ///   LoRaWAN frame structure.
+    /// - FSK frame wraps the payload in a length byte and a CRC.
+    /// - LR-FHSS is uplink only.
     pub fn time_on_air_us(&self, mac_payload_len: u8) -> u64 {
         match self {
             Modulation::LoRa(bb) => bb.time_on_air_us(Some(8), true, mac_payload_len) as u64,
-            Modulation::Fsk(_) => unimplemented!("FSK time on air"),
+            Modulation::Fsk(bitrate) => {
+                let bits = FSK_PREAMBLE_BITS
+                    + FSK_SYNC_BITS
+                    + 8
+                    + 8 * mac_payload_len as u32
+                    + FSK_CRC_BITS;
+                (bits as u64 * 1_000_000).div_ceil(bitrate.get() as u64)
+            }
             Modulation::LrFhss(_) => unimplemented!("LR-FHSS time on air"),
         }
     }
@@ -268,6 +275,15 @@ impl Modulation {
 
 /// The RP002 FSK profile bitrate, in bits per second.
 pub const FSK_BITRATE: NonZeroU32 = NonZeroU32::new(50_000).unwrap();
+
+/// The RP002 FSK preamble length, in bits.
+pub const FSK_PREAMBLE_BITS: u32 = 40;
+
+/// The RP002 FSK sync word length, in bits.
+pub const FSK_SYNC_BITS: u32 = 24;
+
+/// The RP002 FSK CRC length, in bits.
+pub const FSK_CRC_BITS: u32 = 16;
 
 #[cfg(test)]
 mod tests {
@@ -314,9 +330,24 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn fsk_time_on_air_is_not_implemented_yet() {
-        Modulation::Fsk(FSK_BITRATE).time_on_air_us(58);
+    fn modulation_time_on_air_matches_the_fsk_frame() {
+        // Frame consists of:
+        // - a 40-bit preamble
+        // - a 24-bit sync word
+        // - a length byte
+        // - the payload
+        // - a 16-bit CRC
+        // Each bit takes 20 microseconds at 50 kbps.
+        assert_eq!(1_760, Modulation::Fsk(FSK_BITRATE).time_on_air_us(0));
+        assert_eq!(11_040, Modulation::Fsk(FSK_BITRATE).time_on_air_us(58));
+    }
+
+    #[test]
+    fn fsk_time_on_air_rounds_up() {
+        // 14 bytes is 200 bits. At 49,999 bps that takes 4,000.08
+        // microseconds, which rounds up to 4,001 rather than truncating.
+        let bitrate = NonZeroU32::new(49_999).unwrap();
+        assert_eq!(4_001, Modulation::Fsk(bitrate).time_on_air_us(14));
     }
 
     #[test]
