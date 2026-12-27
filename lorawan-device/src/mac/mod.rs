@@ -724,10 +724,13 @@ impl Mac {
             &Frame::Data,
             Some(&band_free),
         );
-        tx_config.adjust_power(
-            self.configuration.tx_power.unwrap_or(self.board_eirp.max_power),
-            self.board_eirp.antenna_gain,
-        );
+        // LoRaWAN powers are EIRP, the network's TXPower included. The radio
+        // takes conducted power, so the antenna gain is subtracted and the
+        // result is capped at what the board can output.
+        if let Some(eirp) = self.configuration.tx_power {
+            tx_config.pw = eirp as i8;
+        }
+        tx_config.adjust_power(self.board_eirp.max_power, self.board_eirp.antenna_gain);
         (tx_config, self.rx_windows(&tx_channel))
     }
 
