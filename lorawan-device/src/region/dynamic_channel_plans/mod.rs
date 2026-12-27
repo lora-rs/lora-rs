@@ -342,6 +342,10 @@ impl<R: DynamicChannelRegion> RegionHandler for DynamicChannelPlan<R> {
         R::DEFAULT_RX2_FREQ
     }
 
+    fn default_dwell_time(&self) -> Option<DwellTime> {
+        R::DEFAULT_DWELL_TIME
+    }
+
     fn get_rx_datarate(&self, tx_datarate: DR, rx1_dr_offset: u8, window: &Window) -> DR {
         R::get_rx_datarate(tx_datarate, rx1_dr_offset, window)
     }

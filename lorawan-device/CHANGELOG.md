@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## Unreleased
 
+- The 400 ms uplink dwell-time limit is honored when it is in force: the
+  payload sizes defined for it apply, and a data rate with none (AU915 and
+  AS923 DR0 and DR1) is refused from LinkADRReq and `set_datarate` and is not
+  reached by the ADR backoff
 - A TXPower set by LinkADRReq is treated as an EIRP like the region default:
   the antenna gain is taken off it and the board's power limit applies. It was
   used as the radio power as-is, which could exceed the board limit

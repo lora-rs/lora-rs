@@ -299,6 +299,10 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         F::DEFAULT_RX2_FREQ
     }
 
+    fn default_dwell_time(&self) -> Option<DwellTime> {
+        F::DEFAULT_DWELL_TIME
+    }
+
     fn get_rx_datarate(&self, tx_dr: DR, rx1_dr_offset: u8, window: &Window) -> DR {
         F::get_rx_datarate(tx_dr, rx1_dr_offset, window)
     }

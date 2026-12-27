@@ -309,11 +309,8 @@ impl Session {
                             // the MAC answers queued above in FOpts, so only
                             // what the current DR leaves after the FHDR, FOpts
                             // and FPort is available for it.
-                            let max_frm_payload_len = (region.get_max_payload_length(
-                                configuration.data_rate,
-                                false,
-                                false,
-                            ) as usize)
+                            let max_frm_payload_len = (configuration.max_uplink_payload_len(region)
+                                as usize)
                                 .saturating_sub(
                                     FHDR_MIN_LEN + self.uplink.mac_commands().len() + FPORT_LEN,
                                 );
@@ -429,7 +426,8 @@ impl Session {
                         // First backoff step: raise TX power to the maximum.
                         configuration.tx_power = region.check_tx_power(0).flatten();
                     } else {
-                        match next_lower_datarate(support, region, configuration.data_rate) {
+                        let min = configuration.min_datarate(region);
+                        match next_lower_datarate(support, region, configuration.data_rate, min) {
                             Some(mut dr) => {
                                 // In case next step has no enabled channel:
                                 // re-enable the default channels, raise TX power to the maximum
@@ -816,9 +814,10 @@ impl LinkAdrReqBlock {
         support: ModulationSupport,
     ) -> (bool, bool, bool) {
         let certified = region.certified_datarates(support, false);
+        let min = configuration.min_datarate(region);
         let dr = match self.data_rate {
             DR::_15 => Some(configuration.data_rate),
-            n => (certified & (1u16 << n as u8) != 0).then_some(n),
+            n => (certified & (1u16 << n as u8) != 0 && n as u8 >= min as u8).then_some(n),
         };
         let pw = match self.tx_power {
             DR::_15 => Some(configuration.tx_power),
@@ -887,18 +886,15 @@ pub(crate) fn uplink_payload_plan(
     }
 }
 
-/// Next lower region-supported data rate, if any.
+/// Next lower region-supported data rate that is not below `min`, if any.
 fn next_lower_datarate(
     support: ModulationSupport,
     region: &region::Configuration,
     current: DR,
+    min: DR,
 ) -> Option<DR> {
     let certified = region.certified_datarates(support, false);
-    let current = current as u8;
-    if current == 0 {
-        return None;
-    }
-    for candidate in (0..current).rev() {
+    for candidate in (min as u8..current as u8).rev() {
         if certified & (1u16 << candidate) != 0 {
             return Some(DR::from(candidate));
         }
@@ -962,8 +958,7 @@ mod tests {
 
     fn uplink_fctrl(session: &mut Session, mac: &Mac) -> lorawan::parser::FCtrl {
         let mut tx: RadioBuffer<256> = RadioBuffer::new();
-        let max_mac_payload_len =
-            mac.region.get_max_payload_length(mac.configuration.data_rate, false, false);
+        let max_mac_payload_len = mac.configuration.max_uplink_payload_len(&mac.region);
         session
             .prepare_buffer::<256>(
                 &SendData { data: &[], fport: 1, confirmed: false },
@@ -2346,8 +2341,7 @@ mod tests {
             0,
             ModulationSupport::LORA,
         );
-        let max_mac_payload_len =
-            mac.region.get_max_payload_length(mac.configuration.data_rate, false, false);
+        let max_mac_payload_len = mac.configuration.max_uplink_payload_len(&mac.region);
         session
             .prepare_buffer::<256>(
                 &SendData { data: &[], fport: 0, confirmed: false },
@@ -2457,11 +2451,113 @@ mod tests {
         let region = region::Configuration::new(region::Region::EU868);
         // LoRa-only radio at DR8 (FHSS): the certified set stops at DR5,
         // so the backoff lands there.
-        assert_eq!(next_lower_datarate(ModulationSupport::LORA, &region, DR::_8), Some(DR::_5));
+        assert_eq!(
+            next_lower_datarate(ModulationSupport::LORA, &region, DR::_8, DR::_0),
+            Some(DR::_5)
+        );
         // With FSK support, DR8 backs off to the FSK DR7.
         let support = ModulationSupport { fsk: true, lr_fhss: false };
-        assert_eq!(next_lower_datarate(support, &region, DR::_8), Some(DR::_7));
+        assert_eq!(next_lower_datarate(support, &region, DR::_8, DR::_0), Some(DR::_7));
         // An FSK-capable radio left on DR7 backs off to DR6.
-        assert_eq!(next_lower_datarate(support, &region, DR::_7), Some(DR::_6));
+        assert_eq!(next_lower_datarate(support, &region, DR::_7, DR::_0), Some(DR::_6));
+    }
+
+    /// An AU915 Mac with the standard test session and the 400 ms uplink
+    /// dwell-time limit on or off.
+    #[cfg(feature = "region-au915")]
+    fn au915_mac(uplink_dwell_time: bool) -> Mac {
+        let mut mac = Mac::new(
+            region::Configuration::new(region::Region::AU915),
+            21,
+            0,
+            ModulationSupport::LORA,
+        );
+        mac.set_session(session());
+        mac.configuration.dwell_time.uplink = uplink_dwell_time;
+        mac.configuration.data_rate = DR::_2;
+        mac
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn uplink_dwell_time_sets_the_lowest_datarate() {
+        // AU915 DR0 and DR1 have no payload size under the limit (RP002
+        // Table 35).
+        let mac = au915_mac(true);
+        assert_eq!(mac.region.min_datarate_for(true), DR::_2);
+        assert_eq!(mac.region.min_datarate_for(false), DR::_0);
+        assert_eq!(eu868_mac().region.min_datarate_for(true), DR::_0);
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn link_adr_req_below_the_dwell_time_datarate_is_refused() {
+        // LinkADRReq: DR1, TXPower 0, all 125 kHz channels on, NbTrans 1.
+        let f_opts = [0x03, 0x10, 0x00, 0x00, 0x61];
+
+        let mut mac = au915_mac(true);
+        handle_downlink_with_fopts(&mut mac, &f_opts);
+        assert_eq!(mac.configuration.data_rate, DR::_2);
+        // LinkADRAns without the data rate ACK. A fixed plan cannot check
+        // the mask without a data rate, so that ACK is not set either.
+        assert_eq!(mac.pending_mac_commands(), &[0x03, 0b100]);
+
+        let mut mac = au915_mac(false);
+        handle_downlink_with_fopts(&mut mac, &f_opts);
+        assert_eq!(mac.configuration.data_rate, DR::_1);
+        assert_eq!(mac.pending_mac_commands(), &[0x03, 0b111]);
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn set_datarate_below_the_dwell_time_datarate_is_refused() {
+        use crate::SetDatarateError;
+        let mut mac = au915_mac(true);
+        mac.configuration.set_adr(false);
+        assert_eq!(mac.set_datarate(DR::_1), Err(SetDatarateError::UnsupportedDataRate));
+        assert_eq!(mac.set_datarate(DR::_2), Ok(()));
+
+        let mut mac = au915_mac(false);
+        mac.configuration.set_adr(false);
+        assert_eq!(mac.set_datarate(DR::_1), Ok(()));
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn adr_backoff_stops_at_the_dwell_time_datarate() {
+        for (uplink_dwell_time, lowest) in [(true, DR::_2), (false, DR::_0)] {
+            let mut mac = au915_mac(uplink_dwell_time);
+            mac.configuration.data_rate = DR::_3;
+            let mut session = session();
+            session.adr_ack_cnt = (super::ADR_ACK_LIMIT + super::ADR_ACK_DELAY) as u32;
+            for _ in 0..5 * super::ADR_ACK_DELAY {
+                session.rx2_complete(
+                    &mut mac.configuration,
+                    &mut mac.region,
+                    ModulationSupport::LORA,
+                );
+            }
+            assert_eq!(mac.configuration.data_rate, lowest);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn uplink_dwell_time_limits_the_payload() {
+        // AU915 DR2: M = 19 under the limit, 59 without (RP002 Table 36),
+        // of which 8 bytes are the FHDR and FPort.
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        let fits = SendData { data: &[0; 11], fport: 1, confirmed: false };
+        let too_large = SendData { data: &[0; 12], fport: 1, confirmed: false };
+
+        let mut mac = au915_mac(true);
+        assert!(mac.send(&mut SeqRng(0), &mut buf, &fits, None).is_ok());
+        assert!(matches!(
+            mac.send(&mut SeqRng(0), &mut buf, &too_large, None),
+            Err(crate::mac::Error::PayloadTooLarge)
+        ));
+
+        let mut mac = au915_mac(false);
+        assert!(mac.send(&mut SeqRng(0), &mut buf, &too_large, None).is_ok());
     }
 }

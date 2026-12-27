@@ -101,9 +101,21 @@ pub use fixed_channel_plans::Subband;
 #[cfg(feature = "region-us915")]
 pub use fixed_channel_plans::US915;
 
+/// The 400 ms dwell-time limits of a region that implements TXParamSetupReq.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
+pub(crate) struct DwellTime {
+    pub(crate) uplink: bool,
+    pub(crate) downlink: bool,
+}
+
 pub(crate) trait ChannelRegion {
     const MAX_RX1_DR_OFFSET: u8;
     const DEFAULT_RX2_FREQ: u32;
+    /// The dwell-time limits a device assumes until the network sends
+    /// TXParamSetupReq. `None` in the regions that do not implement the
+    /// command (RP002 Tables 2 and 3).
+    const DEFAULT_DWELL_TIME: Option<DwellTime> = None;
 
     fn datarates() -> &'static [Option<Datarate>; NUM_DATARATES as usize];
 
@@ -741,6 +753,19 @@ impl Configuration {
         region_dispatch!(self, get_default_datarate)
     }
 
+    pub(crate) fn default_dwell_time(&self) -> Option<DwellTime> {
+        region_dispatch!(self, default_dwell_time)
+    }
+
+    /// The lowest data rate usable under the given dwell-time setting: the
+    /// first one that has a payload size defined for it.
+    pub(crate) fn min_datarate_for(&self, dwell_time: bool) -> DR {
+        (0..NUM_DATARATES)
+            .map(DR::from)
+            .find(|dr| self.get_max_payload_length(*dr, false, dwell_time) > 0)
+            .unwrap_or(DR::_0)
+    }
+
     pub(crate) fn get_join_datarate(&self) -> DR {
         region_dispatch!(self, get_join_datarate)
     }
@@ -876,6 +901,7 @@ pub(crate) trait RegionHandler {
 
     fn get_rx_datarate(&self, datarate: DR, rx1_dr_offset: u8, window: &Window) -> DR;
     fn get_rx2_frequency(&self) -> u32;
+    fn default_dwell_time(&self) -> Option<DwellTime>;
     fn check_tx_power(&self, tx_power: u8) -> Option<u8>;
 
     fn frequency_valid(&self, freq: u32) -> bool;
