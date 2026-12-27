@@ -177,6 +177,9 @@ impl BaseBandModulationParams {
 
     /// Calculates time on air for a given payload and modulation parameters.
     /// If `preamble` is None, the whole preamble including syncword is excluded from calculation.
+    ///
+    /// Assumes that the payload CRC is on. This is the formula of Semtech's
+    /// reference drivers (`sx126x_get_lora_time_on_air_numerator` in SWL2001).
     pub const fn time_on_air_us(
         &self,
         preamble: Option<u8>,
@@ -185,34 +188,37 @@ impl BaseBandModulationParams {
     ) -> u32 {
         let sf = self.sf.factor() as i32;
         let t_sym_us = self.t_sym_us;
+        let cr = self.cr.denom();
 
-        let cr = self.cr.denom() as i32;
-        let de = if self.ldro {
-            1
+        let header_bits = if explicit_header {
+            20
         } else {
             0
         };
-        let h = if explicit_header {
-            0
-        } else {
-            1
-        };
+        let bits = 8 * len as i32 + 16 - 4 * sf + header_bits;
 
-        const fn div_ceil(num: i32, denom: i32) -> i32 {
-            (num - 1) / denom + 1
-        }
-
-        let big_ratio = div_ceil(8 * len as i32 - 4 * sf + 28 + 16 - 20 * h, 4 * (sf - 2 * de));
-        let big_ratio = if big_ratio > 0 {
-            big_ratio
+        // SF5 and SF6 have a sync word that is 2 symbols longer, fit 8 more bits into
+        // the first 8 symbols, and don't use LDRO.
+        let (bits, bits_per_block, sync_quarter_symb) = if sf <= 6 {
+            (bits, 4 * sf, 25)
+        } else if self.ldro {
+            (bits + 8, 4 * (sf - 2), 17)
+        } else {
+            (bits + 8, 4 * sf, 17)
+        };
+        // Short payloads fit into the first 8 symbols, `bits` is not positive then.
+        let blocks = if bits > 0 {
+            (bits as u32).div_ceil(bits_per_block as u32)
         } else {
             0
         };
-        let payload_symb_nb = (8 + big_ratio * cr) as u32;
+        let payload_symb_nb = 8 + blocks * cr;
 
         match preamble {
             None => t_sym_us * payload_symb_nb,
-            Some(preamble) => (4 * preamble as u32 + 17 + 4 * payload_symb_nb) * t_sym_us / 4,
+            Some(preamble) => {
+                (4 * preamble as u32 + sync_quarter_symb + 4 * payload_symb_nb) * t_sym_us / 4
+            }
         }
     }
 }
@@ -329,9 +335,34 @@ mod tests {
 
     #[test]
     fn time_on_air_for_short_messages() {
-        assert_eq!(1152, SF5BW500.time_on_air_us(None, true, 0));
+        assert_eq!(832, SF5BW500.time_on_air_us(None, true, 0));
         assert_eq!(6656, SF7BW250.time_on_air_us(None, true, 0));
         assert_eq!(13312, SF7BW125.time_on_air_us(None, true, 0));
+    }
+
+    // The expected values of the next two tests come from
+    // `sx126x_get_lora_time_on_air_numerator` in SWL2001.
+
+    #[test]
+    fn time_on_air_of_payloads_within_the_first_8_symbols() {
+        // preamble + sync word + 8 symbols, without any further block
+        let min = 663_552;
+        assert_eq!(min, SF12BW125.time_on_air_us(Some(8), true, 0));
+        assert_eq!(min, SF12BW125.time_on_air_us(Some(8), false, 3));
+        assert_eq!(min + 5 * 32_768, SF12BW125.time_on_air_us(Some(8), true, 1));
+        assert_eq!(min + 5 * 32_768, SF12BW125.time_on_air_us(Some(8), false, 4));
+        assert_eq!(min / 2, SF11BW125.time_on_air_us(Some(8), true, 0));
+    }
+
+    #[test]
+    fn time_on_air_sf5_sf6() {
+        let sf6bw500 = BaseBandModulationParams::new(
+            SpreadingFactor::_6,
+            Bandwidth::_500KHz,
+            CodingRate::_4_5,
+        );
+        assert_eq!(5_200, SF5BW500.time_on_air_us(Some(12), true, 25));
+        assert_eq!(9_120, sf6bw500.time_on_air_us(Some(12), true, 25));
     }
 
     #[test]
