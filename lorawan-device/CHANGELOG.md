@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## Unreleased
 
+- AU915: Join-Requests use DR2 on the 125 kHz channels and DR6 on the 500 kHz
+  channels, instead of the US915 datarates DR0 and DR4 (#513)
 - nb_device: a frame the device rejects (bad MIC, another network's frame) no
   longer ends the receive windows. Since the NbTrans retransmission change it
   put the device back to idle: RX2 was skipped and the uplink never completed

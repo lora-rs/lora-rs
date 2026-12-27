@@ -372,6 +372,42 @@ mod test {
         assert!(checked_fat_bank, "9 join attempts must include one 500 kHz channel");
     }
 
+    /// AU915 joins use DR2 on the 125 kHz channels and DR6 on the 500 kHz channels.
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn test_au915_join_datarates() {
+        use lora_modulation::{Bandwidth, SpreadingFactor};
+
+        let mut mac = Mac::new(AU915::new().into(), 21, 2, ModulationSupport::LORA);
+        let mut buf: RadioBuffer<255> = RadioBuffer::new();
+        let credentials = NetworkCredentials::new(
+            AppEui::from([0x0; 8]),
+            DevEui::from([0x0; 8]),
+            AppKey::from(get_key()),
+        );
+
+        let mut wideband_joins = 0;
+        for _ in 0..9 {
+            let (tx_config, rx_windows, _) = mac
+                .join_otaa::<_, 255>(&mut rand_core::OsRng, credentials.clone(), &mut buf, None)
+                .unwrap();
+            let tx = tx_config.rf.modulation.lora().unwrap();
+            let rx1 = rx_windows.rx1.modulation.lora().unwrap();
+            assert_eq!(rx1.bw, Bandwidth::_500KHz);
+            // The 125 kHz channels sit on a 200 kHz grid, the 500 kHz channels are off it.
+            if (tx_config.rf.frequency - 915_200_000) % 200_000 == 0 {
+                assert_eq!((tx.sf, tx.bw), (SpreadingFactor::_10, Bandwidth::_125KHz));
+                assert_eq!(rx1.sf, SpreadingFactor::_10);
+            } else {
+                assert_eq!((tx.sf, tx.bw), (SpreadingFactor::_8, Bandwidth::_500KHz));
+                assert_eq!(rx1.sf, SpreadingFactor::_7);
+                wideband_joins += 1;
+            }
+            mac.rx2_complete(None);
+        }
+        assert_eq!(wideband_joins, 1);
+    }
+
     #[test]
     fn test_full_mac_compliant_bias() {
         let mut us915 = US915::new();
