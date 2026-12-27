@@ -100,13 +100,20 @@ pub struct Configuration {
     /// the network via LinkADRReq: 1..=15 transmissions per FCntUp. Defaults
     /// to 1 (no retransmission).
     pub(crate) nb_trans: u8,
+    /// The dwell-time limits in force. Always off in the regions that do
+    /// not implement TXParamSetupReq.
+    pub(crate) dwell_time: region::DwellTime,
 }
 
 impl Configuration {
     /// Default network parameters for a fresh join.
     fn default_for_region(region: &region::Configuration) -> Self {
+        let dwell_time = region.default_dwell_time().unwrap_or_default();
         Self {
-            data_rate: region.get_default_datarate(),
+            data_rate: at_least(
+                region.get_default_datarate(),
+                region.min_datarate_for(dwell_time.uplink),
+            ),
             rx1_delay: region::constants::RECEIVE_DELAY1,
             rx1_dr_offset: 0,
             join_accept_delay1: region::constants::JOIN_ACCEPT_DELAY1,
@@ -118,6 +125,7 @@ impl Configuration {
             adr_override: None,
             data_rate_override: None,
             nb_trans: 1,
+            dwell_time,
         }
     }
 
@@ -137,8 +145,18 @@ impl Configuration {
             && let Some(datarate) =
                 region.highest_supported_datarate(&region.channel_mask_get(), datarate)
         {
-            self.data_rate = datarate;
+            self.data_rate = at_least(datarate, self.data_rate);
         }
+    }
+
+    /// The lowest data rate the uplink dwell-time setting allows.
+    pub(crate) fn min_datarate(&self, region: &region::Configuration) -> DR {
+        region.min_datarate_for(self.dwell_time.uplink)
+    }
+
+    /// The largest MACPayload of an uplink at the current data rate.
+    pub(crate) fn max_uplink_payload_len(&self, region: &region::Configuration) -> u8 {
+        region.get_max_payload_length(self.data_rate, false, self.dwell_time.uplink)
     }
 
     /// Apply an ADR setting chosen by the application or by the certification
@@ -149,6 +167,15 @@ impl Configuration {
         if enabled {
             self.data_rate_override = None;
         }
+    }
+}
+
+/// `datarate`, raised to `min` when it is below it.
+fn at_least(datarate: DR, min: DR) -> DR {
+    if (datarate as u8) < (min as u8) {
+        min
+    } else {
+        datarate
     }
 }
 
@@ -391,8 +418,7 @@ impl Mac {
             }
             State::Joined(_) => {}
         }
-        let max_mac_payload_len =
-            self.region.get_max_payload_length(self.configuration.data_rate, false, false);
+        let max_mac_payload_len = self.configuration.max_uplink_payload_len(&self.region);
         // The duty-cycle check runs before the frame is prepared: a refusal
         // consumes no FCntUp or walk step.
         self.region.snapshot_selection();
@@ -530,8 +556,7 @@ impl Mac {
     /// payload limit. A forced uplink that carried only this answer would
     /// otherwise go out empty.
     pub(crate) fn drop_oversized_package_answer(&mut self) {
-        let max_mac_payload_len =
-            self.region.get_max_payload_length(self.configuration.data_rate, false, false);
+        let max_mac_payload_len = self.configuration.max_uplink_payload_len(&self.region);
         while let Some(len) = self.pending_package_answer_len() {
             let answer_frame_len =
                 Self::estimated_frame_len(1, len, self.pending_mac_commands(), max_mac_payload_len);
@@ -745,7 +770,8 @@ impl Mac {
         let supported = self.region.certified_datarates(self.modulation_support, false)
             & (1u16 << datarate as u8)
             != 0;
-        if !supported {
+        let min = self.configuration.min_datarate(&self.region);
+        if !supported || (datarate as u8) < (min as u8) {
             return Err(SetDatarateError::UnsupportedDataRate);
         }
         let channel_mask = self.region.channel_mask_get();
