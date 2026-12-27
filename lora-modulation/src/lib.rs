@@ -285,6 +285,14 @@ pub const FSK_SYNC_BITS: u32 = 24;
 /// The RP002 FSK CRC length, in bits.
 pub const FSK_CRC_BITS: u32 = 16;
 
+/// Time to acquire an FSK preamble and sync word at the given
+/// bitrate, in milliseconds, plus one bit period of margin,
+/// rounded up.
+pub const fn fsk_acquisition_ms(bitrate: NonZeroU32) -> u32 {
+    let bits = 1 + FSK_PREAMBLE_BITS + FSK_SYNC_BITS;
+    (bits * 1_000).div_ceil(bitrate.get())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +356,20 @@ mod tests {
         // microseconds, which rounds up to 4,001 rather than truncating.
         let bitrate = NonZeroU32::new(49_999).unwrap();
         assert_eq!(4_001, Modulation::Fsk(bitrate).time_on_air_us(14));
+    }
+
+    #[test]
+    fn fsk_acquisition_covers_preamble_and_sync() {
+        // 65 bits at 20 microseconds per bit, rounded up to whole milliseconds.
+        assert_eq!(2, fsk_acquisition_ms(FSK_BITRATE));
+    }
+
+    #[test]
+    fn fsk_acquisition_rounds_up() {
+        // 65 bits at 64,999 bps take just over 1 millisecond, so the
+        // result rounds up to 2 milliseconds.
+        let bitrate = NonZeroU32::new(64_999).unwrap();
+        assert_eq!(2, fsk_acquisition_ms(bitrate));
     }
 
     #[test]
