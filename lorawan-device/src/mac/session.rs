@@ -2691,4 +2691,50 @@ mod tests {
         assert_eq!(mac.configuration.max_eirp, None);
         assert_eq!(mac.configuration.data_rate, DR::_2);
     }
+
+    #[test]
+    #[cfg(feature = "region-as923-1")]
+    fn as923_starts_under_the_uplink_dwell_time_limit() {
+        let mac = Mac::new(
+            region::Configuration::new(region::Region::AS923_1),
+            14,
+            0,
+            ModulationSupport::LORA,
+        );
+        assert_eq!(
+            mac.configuration.dwell_time,
+            region::DwellTime { uplink: true, downlink: false }
+        );
+        assert_eq!(mac.configuration.data_rate, DR::_2);
+    }
+
+    #[test]
+    #[cfg(feature = "region-as923-1")]
+    fn as923_rx1_follows_the_downlink_dwell_time() {
+        use lora_modulation::SpreadingFactor;
+        fn rx1_sf(mac: &mut Mac) -> SpreadingFactor {
+            let mut buf: RadioBuffer<256> = RadioBuffer::new();
+            let send_data = SendData { data: &[1], fport: 1, confirmed: false };
+            let (_, rx_windows, _) = mac.send(&mut SeqRng(0), &mut buf, &send_data, None).unwrap();
+            rx_windows.rx1.modulation.lora().unwrap().sf
+        }
+        let mut mac = Mac::new(
+            region::Configuration::new(region::Region::AS923_1),
+            14,
+            0,
+            ModulationSupport::LORA,
+        );
+        mac.set_session(session());
+        mac.configuration.rx1_dr_offset = 2;
+
+        // An uplink at DR2 with RX1DROffset 2 is answered at DR0 (RP002
+        // Table 63)...
+        assert_eq!(rx1_sf(&mut mac), SpreadingFactor::_12);
+
+        // ...and at DR2 under the downlink limit (Table 64).
+        // TXParamSetupReq: DownlinkDwellTime 1, UplinkDwellTime 1, MaxEIRP 16 dBm.
+        handle_downlink_with_fopts(&mut mac, &[0x09, 0x35]);
+        assert!(mac.configuration.dwell_time.downlink);
+        assert_eq!(rx1_sf(&mut mac), SpreadingFactor::_10);
+    }
 }

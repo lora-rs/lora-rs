@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## Unreleased
 
+- AS923: the 400 ms uplink dwell-time limit applies from boot until the
+  network gives the actual one with TXParamSetupReq, so data uplinks start at
+  DR2 instead of DR0. Under the downlink limit RX1 opens at DR2 or above
+  (RP002 Table 64)
 - AU915: the 400 ms uplink dwell-time limit applies from boot until the
   network lifts it with TXParamSetupReq (RP002 2.8.2). Data uplinks start at
   DR2 instead of DR0, with the payload sizes of the limit (11 bytes of
