@@ -1680,6 +1680,37 @@ mod tests {
         assert_eq!(mac.configuration.nb_trans, 2);
     }
 
+    /// The data uplink TX power after a LinkADRReq that sets `tx_power` on
+    /// an EU868 board with the given power limit and antenna gain.
+    fn eu868_power_after_link_adr(max_power: u8, antenna_gain: i8, tx_power: u8) -> i8 {
+        let mut mac = Mac::new(
+            region::Configuration::new(region::Region::EU868),
+            max_power,
+            antenna_gain,
+            ModulationSupport::LORA,
+        );
+        mac.set_session(session());
+        // LinkADRReq: DR5, ChMask channels 0..=2, NbTrans 1.
+        let f_opts = [0x03, 0x50 | tx_power, 0x07, 0x00, 0x01];
+        handle_downlink_with_fopts(&mut mac, &f_opts);
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        let send_data = SendData { data: &[1], fport: 1, confirmed: false };
+        let (tx_config, _, _) = mac.send(&mut SeqRng(0), &mut buf, &send_data, None).unwrap();
+        tx_config.pw
+    }
+
+    #[test]
+    fn link_adr_tx_power_is_capped_at_the_board_limit() {
+        // TXPower 0 is 16 dBm EIRP in EU868, over what this board can do.
+        assert_eq!(eu868_power_after_link_adr(10, 0, 0), 10);
+    }
+
+    #[test]
+    fn link_adr_tx_power_is_an_eirp() {
+        // TXPower 2 is 12 dBm EIRP: 9 dBm into a 3 dBi antenna.
+        assert_eq!(eu868_power_after_link_adr(14, 3, 2), 9);
+    }
+
     #[test]
     fn join_is_refused_while_the_join_phase_budget_is_exhausted() {
         use crate::nvm::PersistentIdentity;
