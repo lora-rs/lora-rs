@@ -952,7 +952,6 @@ mod tests {
     use super::next_lower_datarate;
     use super::{Response, SendData, Session};
     use crate::SetDatarateError;
-    use crate::mac::Frame;
     use crate::mac::Mac;
     use crate::radio::ModulationSupport;
     use crate::radio::{RadioBuffer, RfConfig};
@@ -1925,7 +1924,7 @@ mod tests {
         // The next uplink builds a TX configuration on the settled rate.
         let mut rng = SeqRng(0);
         let (_tx, _channel) =
-            mac.region.create_tx_config(&mut rng, mac.configuration.data_rate, &Frame::Data, None);
+            mac.region.create_tx_config(&mut rng, mac.configuration.data_rate, None);
         assert!(mac.region.channel_mask_validate(&mask, Some(mac.configuration.data_rate)));
     }
 

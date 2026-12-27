@@ -105,6 +105,15 @@ impl<F: FixedChannelRegion> FixedChannelPlan<F> {
     pub fn get_max_payload_length(datarate: DR, repeater_compatible: bool, dwell_time: bool) -> u8 {
         F::get_max_payload_length(datarate, repeater_compatible, dwell_time)
     }
+
+    fn tx_channel(dr: DR, channel: u8) -> TxChannel {
+        TxChannel {
+            datarate: F::datarates()[dr as usize].unwrap(),
+            dr,
+            frequency: F::uplink_channels()[channel as usize],
+            rx1_frequency: F::downlink_channels()[(channel % 8) as usize],
+        }
+    }
 }
 
 pub(crate) trait FixedChannelRegion: ChannelRegion {
@@ -231,68 +240,58 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         None
     }
 
+    fn select_join_channel<RNG: RngCore>(&mut self, rng: &mut RNG) -> TxChannel {
+        let channel = self.join_channels.get_next_channel(rng);
+        Self::tx_channel(F::join_datarate(channel), channel)
+    }
+
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,
         datarate: DR,
-        frame: &Frame,
         _band_free: BandFree<'_>,
     ) -> TxChannel {
-        let (dr, channel) = match frame {
-            Frame::Join => {
-                let channel = self.join_channels.get_next_channel(rng);
-                (F::join_datarate(channel), channel)
-            }
-            Frame::Data => {
-                // The join bias gets reset after receiving CFList in Join Frame
-                // or ChannelMask in the LinkADRReq in Data Frame.
-                // If it has not been reset yet, we continue to use the bias for the data frames.
-                // We hope to acquire ChannelMask via LinkADRReq.
-                if self.join_channels.has_bias_and_not_exhausted() {
-                    let channel = self.join_channels.get_next_channel(rng);
-                    (F::join_datarate(channel), channel)
-                // Alternatively, we will ask JoinChannel logic to determine a channel from the
-                // subband that  the join succeeded on.
-                } else if let Some(channel) = self.join_channels.first_data_channel(rng) {
-                    (datarate, channel)
-                } else {
-                    // For the data frame, the datarate impacts which channel sets we can choose
-                    // from. If the datarate uses the wideband channel set,
-                    // we must use channels 64..=71. Else, we must use 0-63
-                    let wideband = is_wideband(F::datarates()[datarate as usize].as_ref().unwrap());
-                    let (start, end) = if wideband {
-                        (64, 72)
-                    } else {
-                        (0, 64)
-                    };
-                    let eligible = (start..end)
-                        .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
-                        .fold(0u128, |mask, channel| mask | (1u128 << channel));
-                    let eligible = if eligible == 0 {
-                        // No enabled channel supports this data rate. Fall back
-                        // to the power-on channel set.
-                        self.enable_default_channels();
-                        (start..end)
-                            .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
-                            .fold(0u128, |mask, channel| mask | (1u128 << channel))
-                    } else {
-                        eligible
-                    };
-                    let channel = self
-                        .data_channel_selector
-                        .select(rng, eligible)
-                        .expect("at least one enabled channel for the data rate")
-                        as u8;
-                    (datarate, channel)
-                }
-            }
+        // The join bias gets reset after receiving CFList in Join Frame
+        // or ChannelMask in the LinkADRReq in Data Frame.
+        // If it has not been reset yet, we continue to use the bias for the data frames.
+        // We hope to acquire ChannelMask via LinkADRReq.
+        let (dr, channel) = if self.join_channels.has_bias_and_not_exhausted() {
+            let channel = self.join_channels.get_next_channel(rng);
+            (F::join_datarate(channel), channel)
+        // Alternatively, we will ask JoinChannel logic to determine a channel from the
+        // subband that  the join succeeded on.
+        } else if let Some(channel) = self.join_channels.first_data_channel(rng) {
+            (datarate, channel)
+        } else {
+            // For the data frame, the datarate impacts which channel sets we can choose
+            // from. If the datarate uses the wideband channel set,
+            // we must use channels 64..=71. Else, we must use 0-63
+            let wideband = is_wideband(F::datarates()[datarate as usize].as_ref().unwrap());
+            let (start, end) = if wideband {
+                (64, 72)
+            } else {
+                (0, 64)
+            };
+            let eligible = (start..end)
+                .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
+                .fold(0u128, |mask, channel| mask | (1u128 << channel));
+            let eligible = if eligible == 0 {
+                // No enabled channel supports this data rate. Fall back
+                // to the power-on channel set.
+                self.enable_default_channels();
+                (start..end)
+                    .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
+                    .fold(0u128, |mask, channel| mask | (1u128 << channel))
+            } else {
+                eligible
+            };
+            let channel =
+                self.data_channel_selector
+                    .select(rng, eligible)
+                    .expect("at least one enabled channel for the data rate") as u8;
+            (datarate, channel)
         };
-        TxChannel {
-            datarate: F::datarates()[dr as usize].unwrap(),
-            dr,
-            frequency: F::uplink_channels()[channel as usize],
-            rx1_frequency: F::downlink_channels()[(channel % 8) as usize],
-        }
+        Self::tx_channel(dr, channel)
     }
 
     fn get_rx2_frequency(&self) -> u32 {
@@ -358,8 +357,6 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
 
 #[cfg(all(test, feature = "region-us915"))]
 mod tests {
-    use super::*;
-    use crate::mac::Frame;
     use crate::region::{Configuration, Region};
     use rand_core::RngCore;
 
@@ -386,12 +383,9 @@ mod tests {
         let mut config = Configuration::new(Region::US915);
         let mut rng = ZeroRng;
         config.snapshot_selection();
-        let advanced = config.select_tx_channel(&mut rng, DR::_0, &Frame::Join, None).frequency;
+        let advanced = config.select_join_channel(&mut rng).frequency;
         // The refusal rolls the selection back to the snapshot.
         config.restore_selection();
-        assert_eq!(
-            config.select_tx_channel(&mut rng, DR::_0, &Frame::Join, None).frequency,
-            advanced
-        );
+        assert_eq!(config.select_join_channel(&mut rng).frequency, advanced);
     }
 }
