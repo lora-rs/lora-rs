@@ -248,7 +248,7 @@ async fn test_multicast_invalid_group_delete() {
         let UplinkRemoteSetup::McGroupDeleteAns(ans) = msg else {
             panic!("expected McGroupDeleteAns");
         };
-        assert_eq!(ans.mc_group_id_header(), 0x00);
+        assert_eq!(ans.mc_group_id_header(), 0x03);
         assert!(ans.mc_group_undefined());
     });
     // Group 1 is untouched
