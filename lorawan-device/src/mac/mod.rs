@@ -316,11 +316,9 @@ impl Mac {
             self.region.start_join_cycle();
             self.scheduler.start_join_cycle();
         }
-        let join_datarate = self.region.get_join_datarate();
         // Refusal must not consume a channel-walk step.
         self.region.snapshot_selection();
-        let (mut tx_config, tx_channel) =
-            self.region.create_tx_config(rng, join_datarate, &Frame::Join, None);
+        let (mut tx_config, tx_channel) = self.region.create_join_tx_config(rng);
         tx_config.adjust_power(self.board_eirp.max_power, self.board_eirp.antenna_gain);
         // The wait is the greatest of the band budget, the join-phase
         // budget (TS001 Table 56) and the retry interval.
@@ -761,12 +759,8 @@ impl Mac {
         let band_free = |index: usize, band: &region::DutyCycleBand| {
             self.scheduler.band_available(index, band.regulation, toa_ms, now_ms)
         };
-        let (mut tx_config, tx_channel) = self.region.create_tx_config(
-            rng,
-            self.configuration.data_rate,
-            &Frame::Data,
-            Some(&band_free),
-        );
+        let (mut tx_config, tx_channel) =
+            self.region.create_tx_config(rng, self.configuration.data_rate, Some(&band_free));
         // LoRaWAN powers are EIRP. TXPower n from LinkADRReq means the maximum
         // EIRP minus 2n dB, where the maximum is the region's default unless
         // set by TXParamSetupReq. The radio takes conducted power, so the

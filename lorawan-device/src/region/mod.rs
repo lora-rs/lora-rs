@@ -9,7 +9,7 @@ use lorawan::{
 };
 use rand_core::RngCore;
 
-use crate::mac::{Frame, Window};
+use crate::mac::Window;
 pub(crate) mod constants;
 pub(crate) use crate::radio::*;
 use constants::*;
@@ -590,15 +590,29 @@ impl Configuration {
         )
     }
 
+    /// The radio configuration and channel of a data uplink at `datarate`.
     pub(crate) fn create_tx_config<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,
         datarate: DR,
-        frame: &Frame,
         band_free: BandFree<'_>,
     ) -> (TxConfig, TxChannel) {
-        let tx_channel = self.select_tx_channel(rng, datarate, frame, band_free);
-        let tx_config = TxConfig {
+        let tx_channel = self.select_tx_channel(rng, datarate, band_free);
+        (self.tx_config(&tx_channel), tx_channel)
+    }
+
+    /// The radio configuration and channel of a Join-Request. The region
+    /// picks the data rate along with the channel.
+    pub(crate) fn create_join_tx_config<RNG: RngCore>(
+        &mut self,
+        rng: &mut RNG,
+    ) -> (TxConfig, TxChannel) {
+        let tx_channel = self.select_join_channel(rng);
+        (self.tx_config(&tx_channel), tx_channel)
+    }
+
+    fn tx_config(&self, tx_channel: &TxChannel) -> TxConfig {
+        TxConfig {
             // We can do this safely, as default output power will be positive
             pw: self.check_tx_power(0).unwrap().unwrap() as i8,
             rf: RfConfig {
@@ -606,8 +620,7 @@ impl Configuration {
                 modulation: tx_channel.datarate.modulation,
                 max_payload_len: tx_channel.datarate.max_mac_payload_size,
             },
-        };
-        (tx_config, tx_channel)
+        }
     }
 
     pub(crate) fn get_datarate(&self, dr: u8) -> Option<&Datarate> {
@@ -644,10 +657,13 @@ impl Configuration {
         &mut self,
         rng: &mut RNG,
         datarate: DR,
-        frame: &Frame,
         band_free: BandFree<'_>,
     ) -> TxChannel {
-        mut_region_dispatch!(self, select_tx_channel, rng, datarate, frame, band_free)
+        mut_region_dispatch!(self, select_tx_channel, rng, datarate, band_free)
+    }
+
+    fn select_join_channel<RNG: RngCore>(&mut self, rng: &mut RNG) -> TxChannel {
+        mut_region_dispatch!(self, select_join_channel, rng)
     }
 
     pub(crate) fn snapshot_selection(&mut self) {
@@ -773,10 +789,6 @@ impl Configuration {
             .unwrap_or(DR::_0)
     }
 
-    pub(crate) fn get_join_datarate(&self) -> DR {
-        region_dispatch!(self, get_join_datarate)
-    }
-
     pub(crate) fn frequency_valid(&self, f: u32) -> bool {
         region_dispatch!(self, frequency_valid, f)
     }
@@ -882,17 +894,16 @@ pub(crate) trait RegionHandler {
         DR::_0
     }
 
-    fn get_join_datarate(&self) -> DR {
-        self.get_default_datarate()
-    }
-
+    /// Select the channel of a data uplink at `datarate`.
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,
         datarate: DR,
-        frame: &Frame,
         band_free: BandFree<'_>,
     ) -> TxChannel;
+
+    /// Select the channel and data rate of a Join-Request.
+    fn select_join_channel<RNG: RngCore>(&mut self, rng: &mut RNG) -> TxChannel;
 
     fn snapshot_selection(&mut self);
     fn restore_selection(&mut self);
@@ -986,8 +997,8 @@ mod tests {
     #[test]
     #[cfg(feature = "region-as923-1")]
     fn as923_join_datarate_is_dr2() {
-        let r = Configuration::new(Region::AS923_1);
-        assert_eq!(r.get_join_datarate(), DR::_2);
+        let mut r = Configuration::new(Region::AS923_1);
+        assert_eq!(r.create_join_tx_config(&mut rand::rngs::OsRng).1.dr, DR::_2);
     }
 
     // Data rate options, checked against the radio's modulation support:
@@ -1101,8 +1112,8 @@ mod tests {
     #[test]
     #[cfg(feature = "region-eu868")]
     fn eu868_join_datarate_is_dr0() {
-        let r = Configuration::new(Region::EU868);
-        assert_eq!(r.get_join_datarate(), DR::_0);
+        let mut r = Configuration::new(Region::EU868);
+        assert_eq!(r.create_join_tx_config(&mut rand::rngs::OsRng).1.dr, DR::_0);
     }
 
     #[test]
@@ -1408,7 +1419,7 @@ mod tests {
         let mut rng = CyclingRng(0);
         let mut seen = [None; 5];
         for packet in 0..5 {
-            let (tx, _) = config.create_tx_config(&mut rng, DR::_0, &Frame::Data, None);
+            let (tx, _) = config.create_tx_config(&mut rng, DR::_0, None);
             assert!(
                 !seen.contains(&Some(tx.rf.frequency)),
                 "all enabled channels must be used before reuse (packet {packet})"
