@@ -30,8 +30,9 @@ const _: () = assert!(BANDS.len() <= MAX_BANDS);
 impl<const DEFAULT_RX2: u32, const OFFSET: u32> ChannelRegion for AS923Region<DEFAULT_RX2, OFFSET> {
     const DEFAULT_RX2_FREQ: u32 = DEFAULT_RX2;
     const MAX_RX1_DR_OFFSET: u8 = 7;
-    const DEFAULT_DWELL_TIME: Option<DwellTime> =
-        Some(DwellTime { uplink: false, downlink: false });
+    // The Join-Request data rates assume the uplink limit until
+    // TXParamSetupReq gives the actual one (RP002 2.10.2).
+    const DEFAULT_DWELL_TIME: Option<DwellTime> = Some(DwellTime { uplink: true, downlink: false });
     // RP002 2.10 gives a default EIRP and no limit for the band: the limit
     // is each country's, so the network may raise the default.
     const EIRP_LIMIT: Option<u8> = None;
@@ -84,8 +85,8 @@ impl<const DEFAULT_RX2: u32, const OFFSET: u32> DynamicChannelRegion
     }
 
     fn get_rx_datarate(tx_dr: DR, rx1_dr_offset: u8, window: &Window) -> DR {
-        // TODO: Handle DwellTime, current values correspond to Dwelltime = 0
-        // In case DwellTime is 1, minimum data rate is DR::_2
+        // RP002 Table 63, for DownlinkDwellTime = 0. The MAC raises the
+        // result to DR2 under the downlink limit (Table 64).
         match window {
             Window::_1 => match tx_dr {
                 DR::_0 | DR::_1 | DR::_2 | DR::_3 | DR::_4 | DR::_5 | DR::_6 | DR::_7 => {

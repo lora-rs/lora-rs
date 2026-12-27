@@ -1115,6 +1115,10 @@ impl Mac {
             self.configuration.rx1_dr_offset,
             &Window::_1,
         );
+        // RX1 does not go below the lowest data rate that fits the downlink
+        // dwell-time limit (RP002 Table 64).
+        let rx1_dr =
+            at_least(rx1_dr, self.region.min_datarate_for(self.configuration.dwell_time.downlink));
         RxWindows {
             rx1: self.build_rf_config(tx_channel.rx1_frequency, rx1_dr, tx_channel.dr, &Window::_1),
             rx2: self.rx2_rf_config(tx_channel.dr),
