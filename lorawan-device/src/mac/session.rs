@@ -2663,4 +2663,32 @@ mod tests {
         let send_data = SendData { data: &[1], fport: 1, confirmed: false };
         assert_eq!(mac.send(&mut SeqRng(0), &mut buf, &send_data, None).unwrap().0.pw, 27);
     }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn au915_starts_under_the_uplink_dwell_time_limit() {
+        let mut mac = Mac::new(
+            region::Configuration::new(region::Region::AU915),
+            21,
+            0,
+            ModulationSupport::LORA,
+        );
+        assert_eq!(
+            mac.configuration.dwell_time,
+            region::DwellTime { uplink: true, downlink: false }
+        );
+        assert_eq!(mac.configuration.data_rate, DR::_2);
+
+        // The network lifts the limit and the application picks DR0.
+        mac.set_session(session());
+        handle_downlink_with_fopts(&mut mac, &[0x09, 0x0D]);
+        mac.configuration.set_adr(false);
+        mac.set_datarate(DR::_0).unwrap();
+
+        // A new join is back under the limit, DR0 included.
+        crate::mac::reset_network(&mut mac.region, &mut mac.configuration);
+        assert!(mac.configuration.dwell_time.uplink);
+        assert_eq!(mac.configuration.max_eirp, None);
+        assert_eq!(mac.configuration.data_rate, DR::_2);
+    }
 }
