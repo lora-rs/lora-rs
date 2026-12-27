@@ -346,6 +346,10 @@ impl<R: DynamicChannelRegion> RegionHandler for DynamicChannelPlan<R> {
         R::DEFAULT_DWELL_TIME
     }
 
+    fn eirp_limit(&self) -> Option<u8> {
+        R::EIRP_LIMIT
+    }
+
     fn get_rx_datarate(&self, tx_datarate: DR, rx1_dr_offset: u8, window: &Window) -> DR {
         R::get_rx_datarate(tx_datarate, rx1_dr_offset, window)
     }

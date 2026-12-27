@@ -114,7 +114,13 @@ impl Uplink {
             let _: heapless::Vec<_, MAX_MAC_COMMAND_LEN> = parse_uplink_mac_commands(&self.pending)
                 .filter_map(Result::ok)
                 .filter(|cmd| {
-                    matches!(cmd, DlChannelAns(_) | RXParamSetupAns(_) | RXTimingSetupAns(_))
+                    matches!(
+                        cmd,
+                        DlChannelAns(_)
+                            | RXParamSetupAns(_)
+                            | RXTimingSetupAns(_)
+                            | TXParamSetupAns(_)
+                    )
                 })
                 .map(|c| {
                     let _ = data.push(c.cid());
@@ -147,8 +153,8 @@ impl defmt::Format for Uplink {
 #[cfg(test)]
 mod test {
     use super::*;
-    use lorawan::maccommands::LinkADRAnsCreator;
     use lorawan::maccommands::parse_uplink_mac_commands;
+    use lorawan::maccommands::{LinkADRAnsCreator, TXParamSetupAnsCreator};
     #[test]
     fn two_link_adr_ans() {
         let mut uplink = Uplink::default();
@@ -158,5 +164,18 @@ mod test {
         assert!(matches!(mac_commands.next().unwrap().unwrap(), UplinkMacCommand::LinkADRAns(_)));
         assert!(matches!(mac_commands.next().unwrap().unwrap(), UplinkMacCommand::LinkADRAns(_)));
         assert!(mac_commands.next().is_none());
+    }
+
+    #[test]
+    fn tx_param_setup_ans_is_kept_until_a_downlink() {
+        let mut uplink = Uplink::default();
+        uplink.add_mac_command(LinkADRAnsCreator::new());
+        uplink.add_mac_command(TXParamSetupAnsCreator::new());
+        // An uplink was sent, no downlink followed.
+        uplink.clear_mac_commands(true);
+        assert_eq!(uplink.mac_commands(), &[0x09]);
+        // A downlink was received.
+        uplink.clear_mac_commands(false);
+        assert!(uplink.mac_commands().is_empty());
     }
 }

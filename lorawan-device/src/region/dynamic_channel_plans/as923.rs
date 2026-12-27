@@ -30,6 +30,11 @@ const _: () = assert!(BANDS.len() <= MAX_BANDS);
 impl<const DEFAULT_RX2: u32, const OFFSET: u32> ChannelRegion for AS923Region<DEFAULT_RX2, OFFSET> {
     const DEFAULT_RX2_FREQ: u32 = DEFAULT_RX2;
     const MAX_RX1_DR_OFFSET: u8 = 7;
+    const DEFAULT_DWELL_TIME: Option<DwellTime> =
+        Some(DwellTime { uplink: false, downlink: false });
+    // RP002 2.10 gives a default EIRP and no limit for the band: the limit
+    // is each country's, so the network may raise the default.
+    const EIRP_LIMIT: Option<u8> = None;
 
     fn datarates() -> &'static [Option<Datarate>; NUM_DATARATES as usize] {
         &DATARATES

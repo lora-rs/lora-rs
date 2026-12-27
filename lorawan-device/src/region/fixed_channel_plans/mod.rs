@@ -303,6 +303,10 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         F::DEFAULT_DWELL_TIME
     }
 
+    fn eirp_limit(&self) -> Option<u8> {
+        F::EIRP_LIMIT
+    }
+
     fn get_rx_datarate(&self, tx_dr: DR, rx1_dr_offset: u8, window: &Window) -> DR {
         F::get_rx_datarate(tx_dr, rx1_dr_offset, window)
     }

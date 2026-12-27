@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## Unreleased
 
+- TXParamSetupReq is handled in the regions that define it (AU915 and AS923):
+  the dwell-time limits and MaxEIRP are applied, and TXParamSetupAns is sent
+  until a downlink is received. It was ignored without an answer
 - The 400 ms uplink dwell-time limit is honored when it is in force: the
   payload sizes defined for it apply, and a data rate with none (AU915 and
   AS923 DR0 and DR1) is refused from LinkADRReq and `set_datarate` and is not

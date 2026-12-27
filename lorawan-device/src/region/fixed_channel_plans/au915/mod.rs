@@ -76,6 +76,10 @@ pub(crate) const SUPPORTED_SETS: [u16; 2] = [0x3F7F, 0x3FFF];
 impl ChannelRegion for AU915Region {
     const DEFAULT_RX2_FREQ: u32 = 923_300_000;
     const MAX_RX1_DR_OFFSET: u8 = 5;
+    const DEFAULT_DWELL_TIME: Option<DwellTime> =
+        Some(DwellTime { uplink: false, downlink: false });
+    // AU915 devices may use up to +30 dBm EIRP (RP002 2.8.2).
+    const EIRP_LIMIT: Option<u8> = Some(30);
 
     fn datarates() -> &'static [Option<Datarate>; NUM_DATARATES as usize] {
         &DATARATES
