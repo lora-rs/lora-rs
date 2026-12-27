@@ -430,7 +430,21 @@ impl Session {
                         configuration.tx_power = region.check_tx_power(0).flatten();
                     } else {
                         match next_lower_datarate(support, region, configuration.data_rate) {
-                            Some(dr) => configuration.data_rate = dr,
+                            Some(mut dr) => {
+                                // In case next step has no enabled channel:
+                                // re-enable the default channels, raise TX power to the maximum
+                                // and settle on the highest usable rate to recover.
+                                if !region
+                                    .channel_mask_validate(&region.channel_mask_get(), Some(dr))
+                                {
+                                    region.enable_default_channels();
+                                    configuration.tx_power = region.check_tx_power(0).flatten();
+                                    dr = region
+                                        .highest_supported_datarate(&region.channel_mask_get(), dr)
+                                        .expect("the default channels carry DR0");
+                                }
+                                configuration.data_rate = dr;
+                            }
                             // At the default data rate, the backoff step re-enables
                             // the region's default channels and resets NbTrans to 1
                             // so a device left in a silent network stops
@@ -1802,10 +1816,11 @@ mod tests {
 
     /// LCTT TP_A_EU868_ED_MAC_104_BV_012_B, "Data Rate Decay for optional
     /// data rates": the ADR backoff steps onto a rate no enabled channel
-    /// carries and channel selection panics on the next uplink.
+    /// carries. TS001 4.3.1.1: re-enable the default channels, raise TX
+    /// power, and settle on the highest rate an enabled channel carries.
+    /// The DUT panicked here instead.
     #[test]
-    #[should_panic(expected = "at least one enabled channel")]
-    fn adr_backoff_to_an_unsupported_datarate_panics() {
+    fn adr_backoff_stays_on_a_datarate_a_channel_supports() {
         let support = ModulationSupport { fsk: true, lr_fhss: false };
         let mut mac = Mac::new(region::Configuration::new(region::Region::EU868), 14, 0, support);
         mac.set_session(session());
@@ -1822,23 +1837,31 @@ mod tests {
         assert!(matches!(response, Response::DownlinkReceived(0)));
         assert_eq!(mac.configuration.data_rate, DR::_7);
 
-        // The backoff steps DR7 down to DR6, a rate no enabled channel
-        // carries.
+        // The backoff steps DR7 down to DR6, a rate no enabled channel carries.
         let mut session = session();
         session.adr_ack_cnt = (super::ADR_ACK_LIMIT + 2 * super::ADR_ACK_DELAY - 1) as u32;
         session.rx2_complete(&mut mac.configuration, &mut mac.region, support);
 
-        // The next uplink builds its TX configuration and panics.
+        // The recovery brings the default channels back and settles on DR5,
+        // the highest rate they carry at or below the step target.
+        assert_eq!(mac.configuration.data_rate, DR::_5);
+        assert_eq!(mac.configuration.tx_power, mac.region.check_tx_power(0).flatten());
+        let mask = mac.region.channel_mask_get();
+        assert!(mask.is_enabled(0).unwrap(), "the default channels must be back");
+        assert!(mask.is_enabled(2).unwrap());
+        assert!(mask.is_enabled(4).unwrap(), "the network channel must stay");
+
+        // The next uplink builds a TX configuration on the settled rate.
         let mut rng = SeqRng(0);
         let (_tx, _channel) =
             mac.region.create_tx_config(&mut rng, mac.configuration.data_rate, &Frame::Data, None);
+        assert!(mac.region.channel_mask_validate(&mask, Some(mac.configuration.data_rate)));
     }
 
     /// The recovery also covers the fixed channel plans: a US915 device on
     /// the 500 kHz channels only steps DR4 down to DR3, a rate no enabled
     /// channel carries. The recovery re-enables every channel and settles DR3.
     #[test]
-    #[should_panic]
     fn adr_backoff_fixed_plan_reenables_channels() {
         let support = ModulationSupport::LORA;
         let mut mac = Mac::new(region::Configuration::new(region::Region::US915), 14, 0, support);
