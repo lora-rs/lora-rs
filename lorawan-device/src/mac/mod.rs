@@ -103,6 +103,9 @@ pub struct Configuration {
     /// The dwell-time limits in force. Always off in the regions that do
     /// not implement TXParamSetupReq.
     pub(crate) dwell_time: region::DwellTime,
+    /// The maximum EIRP (dBm) set by TXParamSetupReq, in place of the
+    /// region's default and no higher than the region's limit.
+    pub(crate) max_eirp: Option<u8>,
 }
 
 impl Configuration {
@@ -126,6 +129,7 @@ impl Configuration {
             data_rate_override: None,
             nb_trans: 1,
             dwell_time,
+            max_eirp: None,
         }
     }
 
@@ -147,6 +151,20 @@ impl Configuration {
         {
             self.data_rate = at_least(datarate, self.data_rate);
         }
+    }
+
+    /// Apply the parameters of a TXParamSetupReq. A data rate the new
+    /// uplink dwell time does not allow is raised to the lowest one it does,
+    /// and a MaxEIRP over the region's limit is lowered to it (TS001 5.8).
+    pub(crate) fn set_tx_params(
+        &mut self,
+        region: &region::Configuration,
+        dwell_time: region::DwellTime,
+        max_eirp: u8,
+    ) {
+        self.dwell_time = dwell_time;
+        self.max_eirp = Some(region.eirp_limit().map_or(max_eirp, |limit| max_eirp.min(limit)));
+        self.data_rate = at_least(self.data_rate, self.min_datarate(region));
     }
 
     /// The lowest data rate the uplink dwell-time setting allows.
@@ -749,12 +767,15 @@ impl Mac {
             &Frame::Data,
             Some(&band_free),
         );
-        // LoRaWAN powers are EIRP, the network's TXPower included. The radio
-        // takes conducted power, so the antenna gain is subtracted and the
-        // result is capped at what the board can output.
-        if let Some(eirp) = self.configuration.tx_power {
-            tx_config.pw = eirp as i8;
-        }
+        // LoRaWAN powers are EIRP. TXPower n from LinkADRReq means the maximum
+        // EIRP minus 2n dB, where the maximum is the region's default unless
+        // set by TXParamSetupReq. The radio takes conducted power, so the
+        // antenna gain is subtracted and the result is capped at what the
+        // board can output.
+        let region_eirp = tx_config.pw;
+        let reduction = self.configuration.tx_power.map_or(0, |eirp| region_eirp - eirp as i8);
+        let max_eirp = self.configuration.max_eirp.map_or(region_eirp, |eirp| eirp as i8);
+        tx_config.pw = max_eirp - reduction;
         tx_config.adjust_power(self.board_eirp.max_power, self.board_eirp.antenna_gain);
         (tx_config, self.rx_windows(&tx_channel))
     }

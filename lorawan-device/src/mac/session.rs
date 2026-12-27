@@ -13,7 +13,7 @@ use heapless::Vec;
 use lorawan::creator::{DataFrame, Payload};
 use lorawan::maccommandcreator::{
     DevStatusAnsCreator, DlChannelAnsCreator, DutyCycleAnsCreator, LinkADRAnsCreator,
-    NewChannelAnsCreator, RXParamSetupAnsCreator, RXTimingSetupAnsCreator,
+    NewChannelAnsCreator, RXParamSetupAnsCreator, RXTimingSetupAnsCreator, TXParamSetupAnsCreator,
 };
 use lorawan::maccommands::{DownlinkMacCommand, LinkADRReqPayload};
 use lorawan::maccommands::{
@@ -732,7 +732,19 @@ impl Session {
                     scheduler.set_max_duty_cycle(payload.max_duty_cycle_raw());
                     self.uplink.add_mac_command(DutyCycleAnsCreator::new());
                 }
-                _ => (),
+                TXParamSetupReq(payload) => {
+                    if region.default_dwell_time().is_none() {
+                        // A region that does not define this command neither
+                        // processes nor answers it (TS001 5.8).
+                        continue;
+                    }
+                    let dwell_time = region::DwellTime {
+                        uplink: payload.uplink_dwell_time(),
+                        downlink: payload.downlink_dwell_time(),
+                    };
+                    configuration.set_tx_params(region, dwell_time, payload.max_eirp());
+                    self.uplink.add_mac_command(TXParamSetupAnsCreator::new());
+                }
             }
         }
 
@@ -2559,5 +2571,96 @@ mod tests {
 
         let mut mac = au915_mac(false);
         assert!(mac.send(&mut SeqRng(0), &mut buf, &too_large, None).is_ok());
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn tx_param_setup_req_is_applied_and_answered() {
+        let mut mac = au915_mac(false);
+        mac.configuration.data_rate = DR::_0;
+        // TXParamSetupReq: UplinkDwellTime 1, MaxEIRP 20 dBm.
+        handle_downlink_with_fopts(&mut mac, &[0x09, 0x17]);
+
+        assert_eq!(
+            mac.configuration.dwell_time,
+            region::DwellTime { uplink: true, downlink: false }
+        );
+        assert_eq!(mac.configuration.max_eirp, Some(20));
+        // DR0 is not usable under the uplink limit.
+        assert_eq!(mac.configuration.data_rate, DR::_2);
+        assert_eq!(mac.pending_mac_commands(), &[0x09]);
+
+        // Lifting the limit leaves the data rate alone.
+        handle_downlink_on_port_with_fopts(&mut mac, &[0x09, 0x07], 1, &[], 1, false);
+        assert_eq!(mac.configuration.dwell_time, region::DwellTime::default());
+        assert_eq!(mac.configuration.data_rate, DR::_2);
+    }
+
+    #[test]
+    fn tx_param_setup_req_is_ignored_where_the_region_does_not_define_it() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        handle_downlink_with_fopts(&mut mac, &[0x09, 0x37]);
+
+        assert_eq!(mac.configuration.dwell_time, region::DwellTime::default());
+        assert_eq!(mac.configuration.max_eirp, None);
+        assert!(mac.pending_mac_commands().is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn tx_param_setup_req_sets_the_maximum_eirp() {
+        fn uplink_power(mac: &mut Mac) -> i8 {
+            let mut buf: RadioBuffer<256> = RadioBuffer::new();
+            let send_data = SendData { data: &[1], fport: 1, confirmed: false };
+            mac.send(&mut SeqRng(0), &mut buf, &send_data, None).unwrap().0.pw
+        }
+        let mut mac = Mac::new(
+            region::Configuration::new(region::Region::AU915),
+            30,
+            2,
+            ModulationSupport::LORA,
+        );
+        mac.set_session(session());
+        // The AU915 default is 30 dBm EIRP, into a 2 dBi antenna.
+        assert_eq!(uplink_power(&mut mac), 28);
+
+        // TXParamSetupReq: MaxEIRP 20 dBm.
+        handle_downlink_with_fopts(&mut mac, &[0x09, 0x07]);
+        assert_eq!(uplink_power(&mut mac), 18);
+
+        // LinkADRReq: DR2, TXPower 3 (MaxEIRP - 6 dB), all 125 kHz channels.
+        handle_downlink_on_port_with_fopts(
+            &mut mac,
+            &[0x03, 0x23, 0x00, 0x00, 0x61],
+            1,
+            &[],
+            1,
+            false,
+        );
+        assert_eq!(uplink_power(&mut mac), 12);
+
+        // TXParamSetupReq: MaxEIRP 36 dBm, over the 30 dBm the region allows.
+        handle_downlink_on_port_with_fopts(&mut mac, &[0x09, 0x0F], 1, &[], 2, false);
+        assert_eq!(mac.configuration.max_eirp, Some(30));
+        assert_eq!(uplink_power(&mut mac), 22);
+    }
+
+    #[test]
+    #[cfg(feature = "region-as923-1")]
+    fn tx_param_setup_req_raises_the_as923_default_eirp() {
+        let mut mac = Mac::new(
+            region::Configuration::new(region::Region::AS923_1),
+            30,
+            0,
+            ModulationSupport::LORA,
+        );
+        mac.set_session(session());
+        // TXParamSetupReq: MaxEIRP 27 dBm, over the 16 dBm default.
+        handle_downlink_with_fopts(&mut mac, &[0x09, 0x0B]);
+        assert_eq!(mac.configuration.max_eirp, Some(27));
+        let mut buf: RadioBuffer<256> = RadioBuffer::new();
+        let send_data = SendData { data: &[1], fport: 1, confirmed: false };
+        assert_eq!(mac.send(&mut SeqRng(0), &mut buf, &send_data, None).unwrap().0.pw, 27);
     }
 }

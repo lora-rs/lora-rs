@@ -116,6 +116,9 @@ pub(crate) trait ChannelRegion {
     /// TXParamSetupReq. `None` in the regions that do not implement the
     /// command (RP002 Tables 2 and 3).
     const DEFAULT_DWELL_TIME: Option<DwellTime> = None;
+    /// The highest EIRP (dBm) the region allows, where RP002 gives one.
+    /// TXParamSetupReq does not raise the maximum EIRP over it (TS001 5.8).
+    const EIRP_LIMIT: Option<u8> = None;
 
     fn datarates() -> &'static [Option<Datarate>; NUM_DATARATES as usize];
 
@@ -757,6 +760,10 @@ impl Configuration {
         region_dispatch!(self, default_dwell_time)
     }
 
+    pub(crate) fn eirp_limit(&self) -> Option<u8> {
+        region_dispatch!(self, eirp_limit)
+    }
+
     /// The lowest data rate usable under the given dwell-time setting: the
     /// first one that has a payload size defined for it.
     pub(crate) fn min_datarate_for(&self, dwell_time: bool) -> DR {
@@ -902,6 +909,7 @@ pub(crate) trait RegionHandler {
     fn get_rx_datarate(&self, datarate: DR, rx1_dr_offset: u8, window: &Window) -> DR;
     fn get_rx2_frequency(&self) -> u32;
     fn default_dwell_time(&self) -> Option<DwellTime>;
+    fn eirp_limit(&self) -> Option<u8>;
     fn check_tx_power(&self, tx_power: u8) -> Option<u8>;
 
     fn frequency_valid(&self, freq: u32) -> bool;
