@@ -897,6 +897,7 @@ mod tests {
     use super::next_lower_datarate;
     use super::{Response, SendData, Session};
     use crate::SetDatarateError;
+    use crate::mac::Frame;
     use crate::mac::Mac;
     use crate::radio::ModulationSupport;
     use crate::radio::{RadioBuffer, RfConfig};
@@ -1797,6 +1798,40 @@ mod tests {
         }
         let mask = mac.region.channel_mask_get();
         assert!(mask.is_enabled(1).unwrap());
+    }
+
+    /// LCTT TP_A_EU868_ED_MAC_104_BV_012_B, "Data Rate Decay for optional
+    /// data rates": the ADR backoff steps onto a rate no enabled channel
+    /// carries and channel selection panics on the next uplink.
+    #[test]
+    #[should_panic(expected = "at least one enabled channel")]
+    fn adr_backoff_to_an_unsupported_datarate_panics() {
+        let support = ModulationSupport { fsk: true, lr_fhss: false };
+        let mut mac = Mac::new(region::Configuration::new(region::Region::EU868), 14, 0, support);
+        mac.set_session(session());
+
+        // The network pins the device to DR7 on channel 4, its only channel:
+        // channel 4 carries the FSK rate alone.
+        let f_opts = [
+            // NewChannelReq: channel 4 at 868.1 MHz, DR7 only.
+            0x07u8, 0x04, 0x28, 0x76, 0x84, 0x77,
+            // LinkADRReq: DR7, TXPower 0, channel 4 only, NbTrans 1.
+            0x03, 0x70, 0x10, 0x00, 0x01,
+        ];
+        let response = handle_downlink_with_fopts(&mut mac, &f_opts);
+        assert!(matches!(response, Response::DownlinkReceived(0)));
+        assert_eq!(mac.configuration.data_rate, DR::_7);
+
+        // The backoff steps DR7 down to DR6, a rate no enabled channel
+        // carries.
+        let mut session = session();
+        session.adr_ack_cnt = (super::ADR_ACK_LIMIT + 2 * super::ADR_ACK_DELAY - 1) as u32;
+        session.rx2_complete(&mut mac.configuration, &mut mac.region, support);
+
+        // The next uplink builds its TX configuration and panics.
+        let mut rng = SeqRng(0);
+        let (_tx, _channel) =
+            mac.region.create_tx_config(&mut rng, mac.configuration.data_rate, &Frame::Data, None);
     }
 
     #[test]
