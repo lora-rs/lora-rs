@@ -372,6 +372,38 @@ mod test {
         assert!(checked_fat_bank, "9 join attempts must include one 500 kHz channel");
     }
 
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn join_bias_preserves_the_data_rate() {
+        let mut au = AU915::new();
+        au.set_join_bias_and_noncompliant_retries(Subband::_2, 3);
+        let mut rng = rand_core::OsRng;
+        let mut config = Configuration::from(au);
+        assert_eq!(config.select_join_channel(&mut rng).dr, DR::_2);
+
+        // A biased DR5 uplink must use the rate used for the payload limit.
+        let tx = config.select_tx_channel(&mut rng, DR::_5, None);
+        assert_eq!(tx.dr, DR::_5);
+        assert!((916_800_000..=918_200_000).contains(&tx.frequency));
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn wideband_data_uses_the_500khz_channel_of_the_biased_subband() {
+        // With one retry the bias is spent by the join, with three it is not.
+        for retries in [1, 3] {
+            let mut au = AU915::new();
+            au.set_join_bias_and_noncompliant_retries(Subband::_2, retries);
+            let mut rng = rand_core::OsRng;
+            let mut config = Configuration::from(au);
+            config.select_join_channel(&mut rng);
+            let tx = config.select_tx_channel(&mut rng, DR::_6, None);
+            assert_eq!(tx.dr, DR::_6);
+            // Channel 65 is the 500 kHz channel of subband 2.
+            assert_eq!(tx.frequency, au915::AU915Region::uplink_channels()[65]);
+        }
+    }
+
     /// AU915 joins use DR2 on the 125 kHz channels and DR6 on the 500 kHz channels.
     #[test]
     #[cfg(feature = "region-au915")]

@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - A TXPower set by LinkADRReq is treated as an EIRP like the region default:
   the antenna gain is taken off it and the board's power limit applies. It was
   used as the radio power as-is, which could exceed the board limit
+- AU915 and US915: join bias preserves the configured data rate on data
+  uplinks, and a wideband rate uses the 500 kHz channel of the biased subband
 - AU915: Join-Requests use DR2 on the 125 kHz channels and DR6 on the 500 kHz
   channels, instead of the US915 datarates DR0 and DR4 (#513)
 - nb_device: a frame the device rejects (bad MIC, another network's frame) no

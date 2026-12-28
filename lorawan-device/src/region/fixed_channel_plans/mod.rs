@@ -251,47 +251,50 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         datarate: DR,
         _band_free: BandFree<'_>,
     ) -> TxChannel {
-        // The join bias gets reset after receiving CFList in Join Frame
-        // or ChannelMask in the LinkADRReq in Data Frame.
-        // If it has not been reset yet, we continue to use the bias for the data frames.
-        // We hope to acquire ChannelMask via LinkADRReq.
-        let (dr, channel) = if self.join_channels.has_bias_and_not_exhausted() {
-            let channel = self.join_channels.get_next_channel(rng);
-            (F::join_datarate(channel), channel)
-        // Alternatively, we will ask JoinChannel logic to determine a channel from the
-        // subband that  the join succeeded on.
-        } else if let Some(channel) = self.join_channels.first_data_channel(rng) {
-            (datarate, channel)
+        let wideband = is_wideband(F::datarates()[datarate as usize].as_ref().unwrap());
+        // The join bias carries over to data frames: until the network
+        // gives a channel mask (CFList or LinkADRReq), the biased subband
+        // is the only one known to be heard.
+        let biased = if self.join_channels.has_bias_and_not_exhausted() {
+            Some(self.join_channels.get_next_channel(rng))
         } else {
-            // For the data frame, the datarate impacts which channel sets we can choose
-            // from. If the datarate uses the wideband channel set,
-            // we must use channels 64..=71. Else, we must use 0-63
-            let wideband = is_wideband(F::datarates()[datarate as usize].as_ref().unwrap());
-            let (start, end) = if wideband {
-                (64, 72)
-            } else {
-                (0, 64)
-            };
-            let eligible = (start..end)
-                .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
-                .fold(0u128, |mask, channel| mask | (1u128 << channel));
-            let eligible = if eligible == 0 {
-                // No enabled channel supports this data rate. Fall back
-                // to the power-on channel set.
-                self.enable_default_channels();
-                (start..end)
-                    .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
-                    .fold(0u128, |mask, channel| mask | (1u128 << channel))
-            } else {
-                eligible
-            };
-            let channel =
-                self.data_channel_selector
-                    .select(rng, eligible)
-                    .expect("at least one enabled channel for the data rate") as u8;
-            (datarate, channel)
+            self.join_channels.first_data_channel(rng)
         };
-        Self::tx_channel(dr, channel)
+        if let Some(channel) = biased {
+            // The bias picks a 125 kHz channel. A wideband rate uses the
+            // 500 kHz channel of the same subband. The data rate is the
+            // one the MAC sized the frame for.
+            let channel = if wideband {
+                64 + channel / 8
+            } else {
+                channel
+            };
+            return Self::tx_channel(datarate, channel);
+        }
+
+        let (start, end) = if wideband {
+            (64, 72)
+        } else {
+            (0, 64)
+        };
+        let eligible = (start..end)
+            .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
+            .fold(0u128, |mask, channel| mask | (1u128 << channel));
+        let eligible = if eligible == 0 {
+            // No enabled channel supports this data rate. Fall back
+            // to the power-on channel set.
+            self.enable_default_channels();
+            (start..end)
+                .filter(|&channel| self.channel_mask.is_enabled(channel).unwrap())
+                .fold(0u128, |mask, channel| mask | (1u128 << channel))
+        } else {
+            eligible
+        };
+        let channel = self
+            .data_channel_selector
+            .select(rng, eligible)
+            .expect("at least one enabled channel for the data rate") as u8;
+        Self::tx_channel(datarate, channel)
     }
 
     fn get_rx2_frequency(&self) -> u32 {
