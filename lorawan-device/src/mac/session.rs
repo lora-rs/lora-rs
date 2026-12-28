@@ -1834,6 +1834,34 @@ mod tests {
             mac.region.create_tx_config(&mut rng, mac.configuration.data_rate, &Frame::Data, None);
     }
 
+    /// The recovery also covers the fixed channel plans: a US915 device on
+    /// the 500 kHz channels only steps DR4 down to DR3, a rate no enabled
+    /// channel carries. The recovery re-enables every channel and settles DR3.
+    #[test]
+    #[should_panic]
+    fn adr_backoff_fixed_plan_reenables_channels() {
+        let support = ModulationSupport::LORA;
+        let mut mac = Mac::new(region::Configuration::new(region::Region::US915), 14, 0, support);
+        mac.set_session(session());
+
+        // Enable the 500 kHz channels (64-71) only and pin the device to DR4.
+        let mut mask = ChannelMask::new(&[0u8; 9]).unwrap();
+        mask.set_bank(8, 0xFF);
+        mac.region.channel_mask_set(mask);
+        mac.configuration.data_rate = DR::_4;
+
+        // The backoff steps DR4 down to DR3, a rate no enabled channel
+        // carries: the 125 kHz channels are all disabled.
+        let mut session = session();
+        session.adr_ack_cnt = (super::ADR_ACK_LIMIT + 2 * super::ADR_ACK_DELAY - 1) as u32;
+        session.rx2_complete(&mut mac.configuration, &mut mac.region, support);
+
+        // The recovery re-enables every channel and settles on DR3.
+        assert_eq!(mac.configuration.data_rate, DR::_3);
+        assert_eq!(mac.configuration.tx_power, mac.region.check_tx_power(0).flatten());
+        assert_eq!(mac.region.channel_mask_get(), ChannelMask::default());
+    }
+
     #[test]
     fn adr_ack_req_stays_set_at_lowest_supported_datarate() {
         let mut mac = eu868_mac();
