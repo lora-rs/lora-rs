@@ -108,9 +108,22 @@ impl<F: FixedChannelRegion> FixedChannelPlan<F> {
 }
 
 pub(crate) trait FixedChannelRegion: ChannelRegion {
+    /// Join-Request datarate on the 125 kHz channels (0..=63).
+    const JOIN_DR_125KHZ: DR;
+    /// Join-Request datarate on the 500 kHz channels (64..=71).
+    const JOIN_DR_500KHZ: DR;
+
     fn uplink_channels() -> &'static [u32; 72];
     fn downlink_channels() -> &'static [u32; 8];
     fn get_rx_datarate(tx_dr: DR, rx1_dr_offset: u8, window: &Window) -> DR;
+
+    fn join_datarate(channel: u8) -> DR {
+        if channel < 64 {
+            Self::JOIN_DR_125KHZ
+        } else {
+            Self::JOIN_DR_500KHZ
+        }
+    }
 }
 
 impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
@@ -228,12 +241,7 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
         let (dr, channel) = match frame {
             Frame::Join => {
                 let channel = self.join_channels.get_next_channel(rng);
-                let dr = if channel < 64 {
-                    DR::_0
-                } else {
-                    DR::_4
-                };
-                (dr, channel)
+                (F::join_datarate(channel), channel)
             }
             Frame::Data => {
                 // The join bias gets reset after receiving CFList in Join Frame
@@ -242,12 +250,7 @@ impl<F: FixedChannelRegion> RegionHandler for FixedChannelPlan<F> {
                 // We hope to acquire ChannelMask via LinkADRReq.
                 if self.join_channels.has_bias_and_not_exhausted() {
                     let channel = self.join_channels.get_next_channel(rng);
-                    let dr = if channel < 64 {
-                        DR::_0
-                    } else {
-                        DR::_4
-                    };
-                    (dr, channel)
+                    (F::join_datarate(channel), channel)
                 // Alternatively, we will ask JoinChannel logic to determine a channel from the
                 // subband that  the join succeeded on.
                 } else if let Some(channel) = self.join_channels.first_data_channel(rng) {
