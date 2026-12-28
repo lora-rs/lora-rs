@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 - Add `BaseBandModulationParams::low_data_rate_optimize` and derive LDRO from the (SF, BW) table Semtech's SWL2001 uses (`ral_compute_lora_ldro`) instead of a 16.384 ms symbol-time threshold
 - Fix `time_on_air_us` for SF5 and SF6, and for payloads that fit into the first 8 symbols
 - `time_on_air_us` counts low data rate optimization at SF5 and SF6 too, as the SX126x and the LR11xx apply it there
+- Breaking: `BaseBandModulationParams::time_on_air_us` takes a `PacketFormat` (preamble, header, CRC and the framing used at SF6) in place of its `preamble` and `explicit_header` arguments, and returns a `u64`. The payload CRC can now be off, the preamble is a `u16`, and `Sf6Framing::Legacy` gives the time on air of an SX127x at SF6. A time without the preamble is no longer offered
 
 ## [v0.1.5]
 - Derive Eq for `Bandwidth`, `SpreadingFactor`, and `CodingRate`
