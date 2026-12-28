@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   network lifts it with TXParamSetupReq (RP002 2.8.2). Data uplinks start at
   DR2 instead of DR0, with the payload sizes of the limit (11 bytes of
   application payload at DR2)
+- Rejected downlinks no longer clear MAC answers that must be repeated until
+  an accepted Class A downlink arrives
 - TXParamSetupReq is handled in the regions that define it (AU915 and AS923):
   the dwell-time limits and MaxEIRP are applied, and TXParamSetupAns is sent
   until a downlink is received. It was ignored without an answer

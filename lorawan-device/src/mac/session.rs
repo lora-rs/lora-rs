@@ -209,12 +209,6 @@ impl Session {
                 return Response::NoUpdate;
             }
 
-            // If ignore_mac is false, we're dealing with Class A downlink and
-            // therefore can clear uplinks which need to be retained for acknowledgment
-            if !ignore_mac {
-                self.uplink.clear_mac_commands(false);
-            }
-
             #[cfg(feature = "certification")]
             {
                 // RxAppCnt counts applicative downlinks:
@@ -261,6 +255,9 @@ impl Session {
                 .unwrap();
 
                 if !ignore_mac {
+                    // Only an accepted Class A downlink ends repetition of the
+                    // previous answers. Clear them before queuing new ones.
+                    self.uplink.clear_mac_commands(false);
                     // MAC commands may be in the FHDR or the FRMPayload
                     self.handle_downlink_macs(
                         configuration,
@@ -1080,6 +1077,29 @@ mod tests {
             RfConfig { frequency: 868_100_000, modulation: dr.modulation, max_payload_len: 255 };
         let mut dl: heapless::Vec<Downlink, 1> = heapless::Vec::new();
         mac.handle_rx::<256, 1>(&mut rx, &mut dl, 10, &rf_config, &())
+    }
+
+    #[test]
+    fn rejected_downlinks_preserve_pending_mac_answers() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        // RXTimingSetupAns is repeated until the next accepted Class A downlink.
+        handle_downlink_with_fopts(&mut mac, &[0x08, 0x01]);
+        let mut buf = RadioBuffer::<256>::new();
+        let data = SendData { data: &[1], fport: 1, confirmed: false };
+        mac.send(&mut SeqRng(0), &mut buf, &data, None).unwrap();
+        assert_eq!(mac.pending_mac_commands(), &[0x08]);
+
+        // A duplicate, then a fresh wire counter with a MIC for the wrong epoch.
+        for fcnt in [0, 0x1_0001] {
+            let response = handle_downlink_on_port_with_fopts(&mut mac, &[], 1, &[1], fcnt, false);
+            assert!(matches!(response, Response::NoUpdate));
+            assert_eq!(mac.pending_mac_commands(), &[0x08]);
+        }
+
+        // The valid frame clears the old answer and queues DutyCycleAns.
+        handle_downlink_on_port_with_fopts(&mut mac, &[0x04, 0x00], 1, &[1], 1, false);
+        assert_eq!(mac.pending_mac_commands(), &[0x04]);
     }
 
     #[test]
