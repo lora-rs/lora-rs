@@ -333,7 +333,11 @@ async fn test_multicast_last_frame_is_delivered_with_session_expired() {
     let mut net = setup_multicast().await;
     net.listen(vec![mc_group_setup_req_with(5, 6)]).await;
 
+    #[cfg(feature = "certification")]
+    let before = net.device().mac.get_session().unwrap().rx_app_cnt;
     let r = net.listen(vec![mc_downlink(7), mc_downlink(6)]).await;
+    #[cfg(feature = "certification")]
+    assert_eq!(net.device().mac.get_session().unwrap().rx_app_cnt, before + 1);
     assert!(
         matches!(
             r.response(),

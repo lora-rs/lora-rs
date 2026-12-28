@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## Unreleased
 
+- Rejected frames no longer clear pending MAC answers or increment the
+  certification RxAppCnt. The MAC checks the frame direction and unicast
+  address before accepting a downlink
+- An oversized frame in RX1 no longer skips RX2 or triggers an early retry
 - AS923: the 400 ms uplink dwell-time limit applies from boot until the
   network gives the actual one with TXParamSetupReq, so data uplinks start at
   DR2 instead of DR0. Under the downlink limit RX1 opens at DR2 or above
