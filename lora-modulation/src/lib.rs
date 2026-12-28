@@ -179,7 +179,9 @@ impl BaseBandModulationParams {
     /// If `preamble` is None, the whole preamble including syncword is excluded from calculation.
     ///
     /// Assumes that the payload CRC is on. This is the formula of Semtech's
-    /// reference drivers (`sx126x_get_lora_time_on_air_numerator` in SWL2001).
+    /// LR11xx reference driver (`lr11xx_radio_get_lora_time_on_air_numerator`
+    /// in SWL2001), which the SX126x follows as well. The SX127x differs at
+    /// SF6, where it keeps the rules of SF7 to SF12 (datasheet section 4.1.1.7).
     pub const fn time_on_air_us(
         &self,
         preamble: Option<u8>,
@@ -197,14 +199,18 @@ impl BaseBandModulationParams {
         };
         let bits = 8 * len as i32 + 16 - 4 * sf + header_bits;
 
-        // SF5 and SF6 have a sync word that is 2 symbols longer, fit 8 more bits into
-        // the first 8 symbols, and don't use LDRO.
-        let (bits, bits_per_block, sync_quarter_symb) = if sf <= 6 {
-            (bits, 4 * sf, 25)
-        } else if self.ldro {
-            (bits + 8, 4 * (sf - 2), 17)
+        // SF5 and SF6 have a sync word that is 2 symbols longer and fit 8 more bits
+        // into the first 8 symbols.
+        let (bits, sync_quarter_symb) = if sf <= 6 {
+            (bits, 25)
         } else {
-            (bits + 8, 4 * sf, 17)
+            (bits + 8, 17)
+        };
+        // LDRO leaves 2 bits less per symbol, at every spreading factor.
+        let bits_per_block = if self.ldro {
+            4 * (sf - 2)
+        } else {
+            4 * sf
         };
         // Short payloads fit into the first 8 symbols, `bits` is not positive then.
         let blocks = if bits > 0 {
@@ -363,6 +369,26 @@ mod tests {
         );
         assert_eq!(5_200, SF5BW500.time_on_air_us(Some(12), true, 25));
         assert_eq!(9_120, sf6bw500.time_on_air_us(Some(12), true, 25));
+    }
+
+    /// SF5 and SF6 with LDRO, which the narrow bandwidths turn on. The values
+    /// are those of `lr11xx_radio_get_lora_time_on_air_numerator` in SWL2001,
+    /// and what an SX126x and an LR1110 take to transmit these packets.
+    #[test]
+    fn time_on_air_sf5_sf6_with_ldro() {
+        let sf5bw31 =
+            BaseBandModulationParams::new(SpreadingFactor::_5, Bandwidth::_31KHz, CodingRate::_4_5);
+        let sf6bw31 =
+            BaseBandModulationParams::new(SpreadingFactor::_6, Bandwidth::_31KHz, CodingRate::_4_5);
+        assert!(sf5bw31.ldro && sf6bw31.ldro);
+        // 66.25, 201.25 and 701.25 symbols of 1024 us
+        assert_eq!(67_840, sf5bw31.time_on_air_us(Some(12), true, 10));
+        assert_eq!(206_080, sf5bw31.time_on_air_us(Some(12), true, 50));
+        assert_eq!(718_080, sf5bw31.time_on_air_us(Some(12), true, 200));
+        // 56.25, 156.25 and 531.25 symbols of 2048 us
+        assert_eq!(115_200, sf6bw31.time_on_air_us(Some(12), true, 10));
+        assert_eq!(320_000, sf6bw31.time_on_air_us(Some(12), true, 50));
+        assert_eq!(1_088_000, sf6bw31.time_on_air_us(Some(12), true, 200));
     }
 
     #[test]
