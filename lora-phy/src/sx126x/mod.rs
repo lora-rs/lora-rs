@@ -11,7 +11,7 @@ use radio_kind_params::*;
 use crate::mod_params::*;
 use crate::mod_traits::IrqState;
 use crate::{InterfaceVariant, RadioKind, SpiInterface};
-use lora_modulation::BaseBandModulationParams;
+use lora_modulation::{BaseBandModulationParams, Sf6Framing};
 #[cfg(feature = "lorawan-radio")]
 use lorawan_device::async_device::radio::ModulationSupport;
 mod variant;
@@ -376,6 +376,10 @@ where
             crc_on,
             iq_inverted,
         })
+    }
+
+    fn time_on_air_us(&self, mdltn_params: &ModulationParams, pkt_params: &PacketParams, payload_length: u8) -> u64 {
+        pkt_params.time_on_air_us(mdltn_params, payload_length, Sf6Framing::FineSync)
     }
 
     async fn reset(&mut self, delay: &mut impl DelayNs) -> Result<(), RadioError> {

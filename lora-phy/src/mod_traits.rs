@@ -105,6 +105,12 @@ pub trait RadioKind {
         iq_inverted: bool,
         modulation_params: &ModulationParams,
     ) -> Result<PacketParams, RadioError>;
+    /// Time on air of a packet with a payload of `payload_length` bytes, in
+    /// microseconds, as this chip transmits it.
+    ///
+    /// `pkt_params.payload_length` is not used: transmit packet parameters
+    /// only get their length when the payload is set.
+    fn time_on_air_us(&self, mdltn_params: &ModulationParams, pkt_params: &PacketParams, payload_length: u8) -> u64;
     /// Reset the loRa chip
     async fn reset(&mut self, delay: &mut impl DelayNs) -> Result<(), RadioError>;
     /// Ensure the LoRa chip is in the appropriate state to allow operation requests
