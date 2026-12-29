@@ -2521,6 +2521,25 @@ mod tests {
 
     #[test]
     #[cfg(feature = "region-au915")]
+    #[should_panic(expected = "left: _8")]
+    fn link_adr_req_with_a_downlink_datarate_is_refused() {
+        // RP002 2.8.2 puts DR8 to DR13 on downlink-only channels, so
+        // the device must refuse an uplink LinkADRReq carrying one. It
+        // applies DR8 today, and the first assertion panics until the
+        // uplink mask drops the downlink-only rates.
+        // LinkADRReq: DR8, TXPower 0, Cntl 0 with an empty mask, NbTrans 1.
+        let f_opts = [0x03, 0x80, 0x00, 0x00, 0x00];
+
+        let mut mac = au915_mac(false);
+        handle_downlink_with_fopts(&mut mac, &f_opts);
+        assert_eq!(mac.configuration.data_rate, DR::_2);
+        // The mask ACK stays clear too: fixed plans need the data rate to
+        // know which 125/500 kHz channel set the mask refers to.
+        assert_eq!(mac.pending_mac_commands(), &[0x03, 0b100]);
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
     fn set_datarate_below_the_dwell_time_datarate_is_refused() {
         use crate::SetDatarateError;
         let mut mac = au915_mac(true);
