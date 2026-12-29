@@ -520,17 +520,7 @@ async fn packet_and_instantaneous_status() {
     for raw in [0, 1, 127, 128, 255] {
         for flags in 0..4 {
             let (mut r, mut c) = pair(&[&[0x11, 9, raw, 91, 55, flags], &[raw, flags]]);
-            let mut status = sys::lr20xx_radio_lora_packet_status_t {
-                packet_length_bytes: 0,
-                crc: 0,
-                cr: 0,
-                detector: 0,
-                rssi_pkt_in_dbm: 0,
-                rssi_pkt_half_dbm_count: 0,
-                snr_pkt_raw: 0,
-                rssi_signal_pkt_in_dbm: 0,
-                rssi_signal_pkt_half_dbm_count: 0,
-            };
+            let mut status = empty_status();
             ok(c.lora_get_packet_status(&mut status));
             let packet = r.get_rx_packet_status().await.unwrap();
             assert_eq!(packet.snr.quarter_db(), i16::from(status.snr_pkt_raw));
@@ -657,4 +647,92 @@ async fn clear_corrupt_continuous_payload_only_on_acknowledgment() {
     ok(c.get_and_clear_irq_status(&mut 0));
     ok(c.fifo_clear_rx());
     compare(&r, &c);
+}
+
+#[tokio::test]
+async fn complete_tx_then_rx_command_stream() {
+    let (r, mut c) = pair(&[
+        &[0, 0],
+        &TX_DONE.to_be_bytes(),
+        &PREAMBLE.to_be_bytes(),
+        &RX_DONE.to_be_bytes(),
+        &[0, 3],
+        b"ack",
+        &[0x11, 3, 8, 80, 84, 0],
+    ]);
+    let m = modulation(&r, LF);
+    let mut l = LoRa::new(r, true, Delayer).await.unwrap();
+    let mut tx = l.create_tx_packet_params(8, false, true, false, &m).unwrap();
+    l.prepare_for_tx(&m, &mut tx, 14, b"ping").await.unwrap();
+    l.tx().await.unwrap();
+    let rx = l.create_rx_packet_params(8, false, 255, true, true, &m).unwrap();
+    l.prepare_for_rx(RxMode::Single(8), &m, &rx).await.unwrap();
+    let mut buf = [0; 3];
+    let (len, status) = l.rx(&rx, &mut buf).await.unwrap();
+    assert_eq!(&buf, b"ack");
+    assert_eq!(len, 3);
+    assert_eq!(status.rssi.dbm(), -80);
+
+    cold(&mut c);
+    ok(
+        c.calibrate_front_end(&[sys::lr20xx_radio_common_front_end_calibration_value_t {
+            rx_path: 0,
+            frequency_in_hertz: LF,
+        }]),
+    );
+    let modulation = sys::lr20xx_radio_lora_mod_params_t {
+        sf: 7,
+        bw: sys::lr20xx_radio_lora_bw_t_LR20XX_RADIO_LORA_BW_125,
+        cr: 1,
+        ppm: 0,
+    };
+    let mut packet = sys::lr20xx_radio_lora_pkt_params_t {
+        preamble_len_in_symb: 8,
+        pkt_mode: 0,
+        pld_len_in_bytes: 4,
+        crc: 1,
+        iq: 0,
+    };
+    ok(c.lora_set_modulation_params(&modulation));
+    power(&mut c, false, 14);
+    ok(c.lora_set_packet_params(&packet));
+    channel(&mut c, LF, 0, false);
+    ok(c.fifo_clear_tx());
+    ok(c.fifo_write_tx(b"ping"));
+    ok(c.set_dio_irq_cfg(LR20XX_SYSTEM_DIO_7, TX_DONE | TIMEOUT));
+    ok(c.clear_irq_status(u32::MAX));
+    ok(c.set_tx(0));
+    ok(c.get_and_clear_irq_status(&mut 0));
+
+    packet.iq = 1;
+    packet.pld_len_in_bytes = 255;
+    ok(c.lora_set_modulation_params(&modulation));
+    ok(c.lora_set_packet_params(&packet));
+    channel(&mut c, LF, 0, false);
+    ok(c.set_dio_irq_cfg(
+        LR20XX_SYSTEM_DIO_7,
+        PREAMBLE | RX_DONE | CRC | HEADER | LENGTH | TIMEOUT,
+    ));
+    rx_setup(&mut c, 8);
+    ok(c.set_rx(0));
+    ok(c.get_and_clear_irq_status(&mut 0));
+    ok(c.get_and_clear_irq_status(&mut 0));
+    ok(c.get_rx_packet_length(&mut 0));
+    ok(c.fifo_read_rx(&mut [0; 3]));
+    ok(c.lora_get_packet_status(&mut empty_status()));
+    compare(&l.radio_kind, &c);
+}
+
+fn empty_status() -> sys::lr20xx_radio_lora_packet_status_t {
+    sys::lr20xx_radio_lora_packet_status_t {
+        packet_length_bytes: 0,
+        crc: 0,
+        cr: 0,
+        detector: 0,
+        rssi_pkt_in_dbm: 0,
+        rssi_pkt_half_dbm_count: 0,
+        snr_pkt_raw: 0,
+        rssi_signal_pkt_in_dbm: 0,
+        rssi_signal_pkt_half_dbm_count: 0,
+    }
 }
