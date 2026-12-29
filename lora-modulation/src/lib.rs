@@ -2,6 +2,8 @@
 #![cfg_attr(not(test), no_std)]
 #![doc = include_str!("../README.md")]
 
+use core::num::NonZeroU32;
+
 #[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,9 +243,8 @@ pub enum LrFhssCodingRate {
 pub enum Modulation {
     /// LoRa
     LoRa(BaseBandModulationParams),
-    /// FSK (50 kbps, 25 kHz freq deviation, BT 1.0)
-    // TODO: add parameters, though LoRaWAN only uses single modulation?
-    Fsk,
+    /// FSK at the given bitrate, in bits per second.
+    Fsk(NonZeroU32),
     /// LR-FHSS, uplink only
     LrFhss(LrFhssCodingRate),
 }
@@ -259,11 +260,14 @@ impl Modulation {
     pub fn time_on_air_us(&self, mac_payload_len: u8) -> u64 {
         match self {
             Modulation::LoRa(bb) => bb.time_on_air_us(Some(8), true, mac_payload_len) as u64,
-            Modulation::Fsk => unimplemented!("FSK time on air"),
+            Modulation::Fsk(_) => unimplemented!("FSK time on air"),
             Modulation::LrFhss(_) => unimplemented!("LR-FHSS time on air"),
         }
     }
 }
+
+/// The RP002 FSK profile bitrate, in bits per second.
+pub const FSK_BITRATE: NonZeroU32 = NonZeroU32::new(50_000).unwrap();
 
 #[cfg(test)]
 mod tests {
@@ -312,7 +316,7 @@ mod tests {
     #[test]
     #[should_panic]
     fn fsk_time_on_air_is_not_implemented_yet() {
-        Modulation::Fsk.time_on_air_us(58);
+        Modulation::Fsk(FSK_BITRATE).time_on_air_us(58);
     }
 
     #[test]

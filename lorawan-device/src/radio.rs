@@ -27,7 +27,7 @@ impl ModulationSupport {
     pub const fn supports(&self, m: Modulation) -> bool {
         match m {
             Modulation::LoRa(_) => true,
-            Modulation::Fsk => self.fsk,
+            Modulation::Fsk(_) => self.fsk,
             Modulation::LrFhss(_) => self.lr_fhss,
         }
     }
@@ -38,7 +38,7 @@ impl ModulationSupport {
     pub const fn supports_rx(&self, m: Modulation) -> bool {
         match m {
             Modulation::LoRa(_) => true,
-            Modulation::Fsk => self.fsk,
+            Modulation::Fsk(_) => self.fsk,
             Modulation::LrFhss(_) => false,
         }
     }
@@ -160,13 +160,13 @@ mod tests {
             CodingRate::_4_5,
         ));
         assert!(ModulationSupport::LORA.supports(lora));
-        assert!(!ModulationSupport::LORA.supports(Modulation::Fsk));
+        assert!(!ModulationSupport::LORA.supports(Modulation::Fsk(lora_modulation::FSK_BITRATE)));
         assert!(
             !ModulationSupport::LORA
                 .supports(Modulation::LrFhss(lora_modulation::LrFhssCodingRate::_1_3))
         );
         let all = ModulationSupport { fsk: true, lr_fhss: true };
-        assert!(all.supports(Modulation::Fsk));
+        assert!(all.supports(Modulation::Fsk(lora_modulation::FSK_BITRATE)));
         assert!(all.supports(Modulation::LrFhss(lora_modulation::LrFhssCodingRate::_1_3)));
         // LR-FHSS is uplink-only: never receivable, even with full support.
         assert!(
@@ -174,7 +174,7 @@ mod tests {
                 .supports_rx(Modulation::LrFhss(lora_modulation::LrFhssCodingRate::_1_3))
         );
         assert!(!all.supports_rx(Modulation::LrFhss(lora_modulation::LrFhssCodingRate::_1_3)));
-        assert!(all.supports_rx(Modulation::Fsk));
+        assert!(all.supports_rx(Modulation::Fsk(lora_modulation::FSK_BITRATE)));
         assert!(ModulationSupport::LORA.supports_rx(lora));
     }
 }

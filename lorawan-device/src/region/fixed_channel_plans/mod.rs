@@ -13,7 +13,7 @@ pub(crate) fn is_wideband(datarate: &Datarate) -> bool {
         Modulation::LoRa(BaseBandModulationParams { bw, .. }) => {
             matches!(bw, Bandwidth::_500KHz)
         }
-        Modulation::Fsk => false,
+        Modulation::Fsk(_) => false,
         Modulation::LrFhss(_) => true,
     }
 }
