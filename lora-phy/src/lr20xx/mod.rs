@@ -4,6 +4,35 @@
 //! wake and an [InterfaceVariant] for reset, BUSY, IRQ and optional MCU
 //! antenna switches. Duty-cycle intervals use 32768 Hz RTC ticks.
 //! PA settings target Semtech's reference matching network.
+//!
+//! The shared modulation types cover SF5 through SF12, bandwidths from
+//! 7.81 through 500 kHz and short-interleaver rates 4/5 through 4/8.
+//! Both RF paths accept this set. The driver uses native signed sync
+//! blocks and the standard LoRa packet engine. SX1276 compatibility mode,
+//! long interleaving, multi-SF reception and ranging are outside this API.
+//!
+//! # Board integration
+//!
+//! Configure [Config] from the board schematic. The host IRQ pin must
+//! match the selected radio DIO. Wait for its active level so a pending
+//! interrupt cannot be missed. Use an SPI device that holds NSS low during
+//! a delay-only transaction. BUSY stays high during sleep.
+//!
+//! The LR2021 frequency limits are 150 to 960 MHz and 1500 to 2500 MHz
+//! (datasheet rev 1.1, section 3). The example BSP selects its HF PA at
+//! 1600 MHz. The chip has no LF path in the 1500 to 1600 MHz interval,
+//! so the driver uses HF there. Requested power outside -10 to +22 dBm
+//! on LF or -17 to +12 dBm on HF is rejected before programming the PA.
+//! Board matching, antenna gain and regional limits can narrow these ranges.
+//!
+//! # Reference tests
+//!
+//! SWL2001 supplies the individual C commands and BSP PA tables. The
+//! tests compose them in RadioKind order, including calibration when the
+//! first channel is known. The SIMO register sequence follows Semtech's
+//! [USP v1.0.0 workaround](https://github.com/Lora-net/usp/blob/v1.0.0/smtc_rac_lib/radio_drivers/lr20xx_driver/src/lr20xx_workarounds.c)
+//! and runs before RX and CAD, after both modulation and path are known.
+//! This also handles the channel-first order used by LoRa::listen.
 mod irq;
 mod pa;
 
@@ -375,6 +404,8 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
                 if !(1..=511_999).contains(&ms) {
                     return Err(RadioError::InvalidConfiguration);
                 }
+                // SWL2001 multiplies by 32768UL. Widen before multiplying so
+                // 32-bit targets also handle windows of 131072 ms and longer.
                 (0, (u64::from(ms) * 32768 / 1000) as u32)
             }
             RxMode::Continuous => (0, 0xffffff),
