@@ -1,7 +1,8 @@
 //! LoRaWAN device region definitions (eg: EU868, US915, etc).
 use crate::radio::ModulationSupport;
 use lora_modulation::{
-    Bandwidth, BaseBandModulationParams, CodingRate, LrFhssCodingRate, Modulation, SpreadingFactor,
+    Bandwidth, BaseBandModulationParams, CodingRate, FSK_BITRATE, LrFhssCodingRate, Modulation,
+    SpreadingFactor,
 };
 use lorawan::{
     parser::CfList,
@@ -396,7 +397,7 @@ impl Datarate {
     /// FSK datarate. LoRaWAN uses single fixed FSK profile.
     pub(crate) const fn fsk(max_mac_payload_size: u8) -> Self {
         Self {
-            modulation: Modulation::Fsk,
+            modulation: Modulation::Fsk(FSK_BITRATE),
             max_mac_payload_size,
             max_mac_payload_size_with_dwell_time: max_mac_payload_size,
         }
@@ -1151,7 +1152,7 @@ mod tests {
         // DR8-DR11 are LR-FHSS
         let r = Configuration::new(Region::EU868);
         assert!(!fixed_channel_plans::is_wideband(r.get_datarate(6).unwrap()));
-        assert_eq!(r.get_datarate(7).unwrap().modulation, Modulation::Fsk);
+        assert_eq!(r.get_datarate(7).unwrap().modulation, Modulation::Fsk(FSK_BITRATE));
         assert!(!fixed_channel_plans::is_wideband(r.get_datarate(7).unwrap()));
         assert_eq!(r.get_datarate(7).unwrap().max_mac_payload_size, 250);
         assert_eq!(
@@ -1175,7 +1176,7 @@ mod tests {
     #[cfg(feature = "region-in865")]
     fn in865_fsk_max_payload_length() {
         let r = Configuration::new(Region::IN865);
-        assert_eq!(r.get_datarate(7).unwrap().modulation, Modulation::Fsk);
+        assert_eq!(r.get_datarate(7).unwrap().modulation, Modulation::Fsk(FSK_BITRATE));
         assert_eq!(r.get_max_payload_length(DR::_7, false, false), 250);
         assert_eq!(r.get_max_payload_length(DR::_7, true, false), 230);
         assert_eq!(
