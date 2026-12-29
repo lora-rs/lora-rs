@@ -29,7 +29,7 @@ pub(super) fn decode(mode: RadioMode, flags: u32) -> Result<Option<IrqState>, Ra
         Receive(_) if has(PREAMBLE) => Some(IrqState::PreambleReceived),
         Transmit if has(TX_DONE) => Some(IrqState::Done),
         Transmit if has(TIMEOUT) => return Err(RadioError::TransmitTimeout),
-        ChannelActivityDetection if has(CAD_DETECTED) => Some(IrqState::CadDetected),
+        ChannelActivityDetection if has(CAD_DONE) && has(CAD_DETECTED) => Some(IrqState::CadDetected),
         ChannelActivityDetection if has(CAD_DONE) => Some(IrqState::Done),
         _ => None,
     })

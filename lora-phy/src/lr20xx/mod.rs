@@ -384,12 +384,16 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
 
     async fn get_rx_payload(&mut self, p: &PacketParams, buffer: &mut [u8]) -> Result<u8, RadioError> {
         let len = u16::from_be_bytes(self.response(&[2, 0x12]).await?) as usize;
-        if len > buffer.len() || len > p.payload_length as usize {
+        // In explicit mode a zero limit accepts any LoRa packet length.
+        let limit = if !p.implicit_header && p.payload_length == 0 {
+            255
+        } else {
+            p.payload_length as usize
+        };
+        let capacity = buffer.len().min(limit);
+        if len > capacity || (p.implicit_header && len != limit) {
             self.write(&[1, 0x1e]).await?;
-            return Err(RadioError::PayloadSizeMismatch(
-                len,
-                buffer.len().min(p.payload_length as usize),
-            ));
+            return Err(RadioError::PayloadSizeMismatch(len, capacity));
         }
         if len > 0 {
             self.intf.read(&[0, 1], &mut buffer[..len]).await?;
@@ -455,3 +459,6 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
         irq::decode(mode, u32::from_be_bytes(flags))
     }
 }
+
+#[cfg(test)]
+mod test;
