@@ -119,6 +119,10 @@ pub(crate) trait ChannelRegion {
     /// The highest EIRP (dBm) the region allows, where RP002 gives one.
     /// TXParamSetupReq does not raise the maximum EIRP over it (TS001 5.8).
     const EIRP_LIMIT: Option<u8> = None;
+    /// Bit *n* is DR*n*: the datarates the region's channel plan carries
+    /// on the uplink. RP002 2.8.2 (AU915) and 2.3.2 (US915) reserve
+    /// datarates for the downlink only.
+    const UPLINK_DATARATES: u16 = u16::MAX;
 
     fn datarates() -> &'static [Option<Datarate>; NUM_DATARATES as usize];
 
@@ -162,11 +166,13 @@ pub(crate) trait ChannelRegion {
     }
 
     /// The datarates the device is certified for with the given radio
-    /// support: bit *n* is DR*n*. A datarate the radio can do but that
-    /// lies above the highest satisfied set is not usable.
+    /// support: bit *n* is DR*n*. The radio's capability alone does not
+    /// qualify a datarate: it must also lie within the highest
+    /// certification set the radio satisfies.
     ///
-    /// With `rx` the receive capability is used: LR-FHSS is uplink-only,
-    /// so it is never receivable.
+    /// `rx` picks the direction. LR-FHSS is uplink-only, so it is never
+    /// receivable. The datarates the channel plan reserves for the
+    /// downlink only are never transmittable.
     fn certified_datarates(support: ModulationSupport, rx: bool) -> u16 {
         let effective = Self::effective_datarates(support, rx);
         // The sets are nested, so the union of the satisfied sets is the
@@ -176,6 +182,9 @@ pub(crate) trait ChannelRegion {
             if set & !effective == 0 {
                 out |= set;
             }
+        }
+        if !rx {
+            out &= Self::UPLINK_DATARATES;
         }
         out
     }
@@ -627,11 +636,12 @@ impl Configuration {
         region_dispatch!(self, get_datarate, dr)
     }
 
-    /// The datarates the device is certified for with the given radio
-    /// support: bit *n* of the result is DR*n* (`rx` for receive). A
-    /// datarate the radio can do but that lies above the highest satisfied
-    /// set is not usable, so this is the set the application may actually
-    /// use.
+    /// The datarates the application may use with the given radio
+    /// support: bit *n* of the result is DR*n*, and `rx` picks the
+    /// direction. The radio's capability alone does not qualify a
+    /// datarate: it must also lie within the highest certification set
+    /// the radio satisfies. Without `rx`, the datarates the channel
+    /// plan reserves for the downlink only are left out.
     pub fn certified_datarates(&self, support: ModulationSupport, rx: bool) -> u16 {
         region_static_dispatch!(self, certified_datarates, support, rx)
     }
@@ -1065,6 +1075,24 @@ mod tests {
             AU915Region::satisfied_sets(ModulationSupport { fsk: true, lr_fhss: true }),
             0b11
         );
+    }
+
+    #[test]
+    #[cfg(feature = "region-au915")]
+    fn au915_certified_datarates_are_directional() {
+        use crate::region::fixed_channel_plans::au915::AU915Region;
+        // RP002 2.8.2: DR8 to DR13 ride the downlink-only channels.
+        assert_eq!(AU915Region::certified_datarates(ModulationSupport::LORA, false), 0x007F);
+        assert_eq!(AU915Region::certified_datarates(ModulationSupport::LORA, true), 0x3F7F);
+    }
+
+    #[test]
+    #[cfg(feature = "region-us915")]
+    fn us915_certified_datarates_are_directional() {
+        use crate::region::fixed_channel_plans::us915::US915Region;
+        // RP002 2.3.2: DR8 to DR13 ride the downlink-only channels.
+        assert_eq!(US915Region::certified_datarates(ModulationSupport::LORA, false), 0x001F);
+        assert_eq!(US915Region::certified_datarates(ModulationSupport::LORA, true), 0x3F1F);
     }
 
     #[test]
