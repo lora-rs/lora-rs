@@ -78,6 +78,8 @@ pub(crate) const SUPPORTED_SETS: [u16; 2] = [0x3F1F, 0x3F7F];
 impl ChannelRegion for US915Region {
     const DEFAULT_RX2_FREQ: u32 = 923_300_000;
     const MAX_RX1_DR_OFFSET: u8 = 3;
+    // DR8 to DR13 ride the downlink-only 500 kHz channels (RP002 2.3.2).
+    const UPLINK_DATARATES: u16 = !0x3F00;
 
     fn datarates() -> &'static [Option<Datarate>; NUM_DATARATES as usize] {
         &DATARATES

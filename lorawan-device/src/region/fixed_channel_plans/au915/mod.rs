@@ -81,6 +81,8 @@ impl ChannelRegion for AU915Region {
     const DEFAULT_DWELL_TIME: Option<DwellTime> = Some(DwellTime { uplink: true, downlink: false });
     // AU915 devices may use up to +30 dBm EIRP (RP002 2.8.2).
     const EIRP_LIMIT: Option<u8> = Some(30);
+    // DR8 to DR13 ride the downlink-only 500 kHz channels (RP002 2.8.2).
+    const UPLINK_DATARATES: u16 = !0x3F00;
 
     fn datarates() -> &'static [Option<Datarate>; NUM_DATARATES as usize] {
         &DATARATES
