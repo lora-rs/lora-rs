@@ -456,7 +456,17 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
             let [_, _, a, b, c, d] = status;
             [a, b, c, d]
         };
-        irq::decode(mode, u32::from_be_bytes(flags))
+        let event = irq::decode(mode, u32::from_be_bytes(flags));
+        if clear {
+            match (&mode, &event) {
+                // LR2021 datasheet section 5.3.1. Even CRC-invalid bytes
+                // accumulate in the FIFO between continuous RX packets.
+                (RadioMode::Receive(RxMode::Continuous), Err(RadioError::CrcError)) => self.write(&[1, 0x1e]).await?,
+                (RadioMode::Transmit, Ok(Some(IrqState::Done))) => self.intf.iv.disable_rf_switch().await?,
+                _ => {}
+            }
+        }
+        event
     }
 }
 

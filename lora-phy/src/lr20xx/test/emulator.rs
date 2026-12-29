@@ -184,6 +184,7 @@ async fn tx_rx_and_reset_while_receiving() {
     let mut tx = l.create_tx_packet_params(8, false, true, false, &m).unwrap();
     l.prepare_for_tx(&m, &mut tx, 14, b"abc").await.unwrap();
     l.tx().await.unwrap();
+    assert_eq!(chip.0.borrow().switch, None);
     assert_eq!(chip.0.borrow().sent, [b"abc"]);
     let p = l.create_rx_packet_params(8, false, 255, true, false, &m).unwrap();
     l.prepare_for_rx(RxMode::Continuous, &m, &p).await.unwrap();
@@ -240,4 +241,23 @@ async fn cad_and_timeout_recovery() {
         assert_eq!(l.cad(&m).await.unwrap(), busy);
         assert_eq!(chip.0.borrow().switch, None);
     }
+}
+
+#[tokio::test]
+async fn crc_failure_does_not_prefix_next_continuous_packet() {
+    let chip = Chip::default();
+    let mut l = chip.start().await;
+    let m = l
+        .create_modulation_params(SpreadingFactor::_7, Bandwidth::_125KHz, CodingRate::_4_5, LF)
+        .unwrap();
+    let p = l.create_rx_packet_params(8, false, 255, true, false, &m).unwrap();
+    l.prepare_for_rx(RxMode::Continuous, &m, &p).await.unwrap();
+    l.start_rx().await.unwrap();
+    chip.inject(b"bad", CRC | RX_DONE);
+    let mut buf = [0; 3];
+    assert!(matches!(l.complete_rx(&p, &mut buf).await, Err(RadioError::CrcError)));
+    chip.inject(b"new", RX_DONE);
+    let (len, _) = l.complete_rx(&p, &mut buf).await.unwrap();
+    assert_eq!(len, 3);
+    assert_eq!(&buf, b"new");
 }

@@ -630,3 +630,16 @@ async fn cad_thresholds() {
 }
 
 mod emulator;
+
+#[tokio::test]
+async fn clear_corrupt_continuous_payload_only_on_acknowledgment() {
+    let flags = (CRC | RX_DONE).to_be_bytes();
+    let (mut r, mut c) = pair(&[&flags]);
+    assert!(matches!(
+        r.process_irq_event(RadioMode::Receive(RxMode::Continuous), true).await,
+        Err(RadioError::CrcError)
+    ));
+    ok(c.get_and_clear_irq_status(&mut 0));
+    ok(c.fifo_clear_rx());
+    compare(&r, &c);
+}
