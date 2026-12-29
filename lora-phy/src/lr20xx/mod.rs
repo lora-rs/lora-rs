@@ -78,7 +78,7 @@ pub struct Lr20xx<SPI, IV> {
     intf: SpiInterface<SPI, IV>,
     config: Config,
     sleeping: bool,
-    calibration: Option<u16>,
+    calibrated_hz: Option<u32>,
     channel: Option<u32>,
 }
 
@@ -90,10 +90,6 @@ fn high_band(hz: u32) -> Result<bool, RadioError> {
     }
 }
 
-fn calibration_point(hz: u32) -> Result<u16, RadioError> {
-    Ok((u16::from(high_band(hz)?) << 15) | hz.div_ceil(4_000_000) as u16)
-}
-
 impl<SPI: SpiDevice, IV: InterfaceVariant> Lr20xx<SPI, IV> {
     /// Construct the radio without accessing the bus.
     pub fn new(spi: SPI, iv: IV, config: Config) -> Self {
@@ -101,7 +97,7 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> Lr20xx<SPI, IV> {
             intf: SpiInterface::new(spi, iv),
             config,
             sleeping: false,
-            calibration: None,
+            calibrated_hz: None,
             channel: None,
         }
     }
@@ -161,7 +157,7 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
     async fn reset(&mut self, delay: &mut impl DelayNs) -> Result<(), RadioError> {
         self.intf.iv.reset(delay).await?;
         self.sleeping = false;
-        self.calibration = None;
+        self.calibrated_hz = None;
         self.channel = None;
         Ok(())
     }
@@ -192,7 +188,7 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
         self.intf.write(&[1, 0x27, (warm as u8) << 1, 0, 0, 0, 0], true).await?;
         self.sleeping = true;
         if !warm {
-            self.calibration = None;
+            self.calibrated_hz = None;
             self.channel = None;
         }
         delay.delay_us(500).await;
@@ -202,7 +198,7 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
     async fn init_lora(&mut self, sync_word: u16) -> Result<(), RadioError> {
         let tcxo = self.config.validate()?;
         let irq = self.config.irq_dio;
-        self.calibration = None;
+        self.calibrated_hz = None;
         self.channel = None;
         self.write(&[1, 0x21, if self.config.use_dcdc { 2 } else { 0 }]).await?;
         if let Some(cmd) = tcxo {
@@ -302,21 +298,23 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
     }
 
     async fn calibrate_image(&mut self, hz: u32) -> Result<(), RadioError> {
-        let point = calibration_point(hz)?;
+        let steps = hz.div_ceil(4_000_000);
+        let point = (u16::from(high_band(hz)?) << 15) | steps as u16;
         let [hi, lo] = point.to_be_bytes();
         self.write(&[1, 0x23, hi, lo]).await?;
-        self.calibration = Some(point);
+        self.calibrated_hz = Some(steps * 4_000_000);
         Ok(())
     }
 
     async fn set_channel(&mut self, hz: u32) -> Result<(), RadioError> {
-        // LoRa requests calibration only once per cold start. A new 4 MHz
-        // point, including a band change, needs its own front-end calibration.
-        if self.calibration != Some(calibration_point(hz)?) {
+        let path = high_band(hz)? as u8;
+        // lr20xx_radio_common_calibrate_front_end recommends staying within
+        // 50 MHz of the actual calibration point. This also covers band changes.
+        if self.calibrated_hz.is_none_or(|center| hz.abs_diff(center) > 50_000_000) {
             self.calibrate_image(hz).await?;
         }
         self.intf.write_with_payload(&[2, 0], &hz.to_be_bytes(), false).await?;
-        self.write(&[2, 1, high_band(hz)? as u8, 0]).await?;
+        self.write(&[2, 1, path, 0]).await?;
         self.channel = Some(hz);
         Ok(())
     }
