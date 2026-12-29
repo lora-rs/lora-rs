@@ -176,12 +176,17 @@ fn parse_downlink(bytes: &[u8], max_payload_len: u8) -> Option<EncryptedDataPayl
         info!("Dropping oversized payload.");
         return None;
     }
-    let frame = EncryptedDataPayload::parse(bytes).ok()?;
+    let Ok(frame) = EncryptedDataPayload::parse(bytes) else {
+        debug!("Dropping frame that is not a data frame.");
+        return None;
+    };
     if frame.is_uplink() {
+        debug!("Dropping uplink frame.");
         return None;
     }
     // MAC commands cannot occupy both FOpts and a port-zero FRMPayload.
     if frame.f_port() == Some(0) && !frame.fhdr().f_opts().is_empty() {
+        debug!("Dropping frame with MAC commands in both FOpts and the FPort 0 FRMPayload.");
         return None;
     }
     Some(frame)
@@ -201,14 +206,21 @@ impl Session {
         wire_fcnt: u16,
     ) -> Option<AcceptedDownlink<'a>> {
         if addr != self.devaddr {
+            debug!("Dropping frame for another DevAddr.");
             return None;
         }
-        let fcnt = next_fcnt_down(self.fcnt_down, wire_fcnt)?;
+        let Some(fcnt) = next_fcnt_down(self.fcnt_down, wire_fcnt) else {
+            debug!("Dropping frame with replayed or out of range FCntDown {}.", wire_fcnt);
+            return None;
+        };
         let nwk = DefaultCrypto::new(self.nwkskey.inner());
         let app = DefaultCrypto::new(self.appskey.inner());
-        let frame =
+        let Ok(frame) =
             DecryptedDataPayload::check_mic_and_decrypt_in_place(bytes, &nwk, Some(&app), fcnt)
-                .ok()?;
+        else {
+            debug!("Dropping frame with invalid MIC.");
+            return None;
+        };
         Some(AcceptedDownlink { fcnt, frame })
     }
 
