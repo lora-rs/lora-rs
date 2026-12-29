@@ -628,3 +628,5 @@ async fn cad_thresholds() {
         compare(&r, &c);
     }
 }
+
+mod emulator;
