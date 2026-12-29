@@ -538,6 +538,7 @@ async fn packet_and_instantaneous_status() {
     }
 }
 
+const FAULTS: u32 = LR20XX_SYSTEM_IRQ_ERROR as u32 | LR20XX_SYSTEM_IRQ_CMD_ERROR as u32;
 const TX_DONE: u32 = LR20XX_SYSTEM_IRQ_TX_DONE as u32;
 const RX_DONE: u32 = LR20XX_SYSTEM_IRQ_RX_DONE as u32;
 const TIMEOUT: u32 = LR20XX_SYSTEM_IRQ_TIMEOUT as u32;
@@ -553,12 +554,12 @@ async fn irq_routing() {
     use RadioMode::*;
     let (mut r, mut c) = pair(&[]);
     for (mode, bits) in [
-        (Some(Transmit), TX_DONE | TIMEOUT),
+        (Some(Transmit), FAULTS | TX_DONE | TIMEOUT),
         (
             Some(Receive(RxMode::Continuous)),
-            PREAMBLE | RX_DONE | CRC | HEADER | LENGTH | TIMEOUT,
+            FAULTS | PREAMBLE | RX_DONE | CRC | HEADER | LENGTH | TIMEOUT,
         ),
-        (Some(ChannelActivityDetection), CAD | DETECTED),
+        (Some(ChannelActivityDetection), FAULTS | CAD | DETECTED),
         (Some(Sleep), 0),
         (Some(Standby), 0),
         (Some(Listen), 0),
@@ -590,7 +591,12 @@ async fn peek_and_atomic_irq_decode() {
         (ChannelActivityDetection, DETECTED, Ok(None)),
         (ChannelActivityDetection, CAD | DETECTED, Ok(Some(CadDetected))),
         (ChannelActivityDetection, CAD, Ok(Some(Done))),
-        (Standby, u32::MAX, Ok(None)),
+        (Standby, TX_DONE | RX_DONE | CAD, Ok(None)),
+        (
+            Transmit,
+            LR20XX_SYSTEM_IRQ_CMD_ERROR as u32,
+            Err(RadioError::InvalidConfiguration),
+        ),
     ] {
         let [a, b, c, d] = bits.to_be_bytes();
         let (mut r, mut reference) = pair(&[&[5, 0x12, a, b, c, d], &[a, b, c, d]]);
@@ -701,7 +707,7 @@ async fn complete_tx_then_rx_command_stream() {
     channel(&mut c, LF, 0, false);
     ok(c.fifo_clear_tx());
     ok(c.fifo_write_tx(b"ping"));
-    ok(c.set_dio_irq_cfg(LR20XX_SYSTEM_DIO_7, TX_DONE | TIMEOUT));
+    ok(c.set_dio_irq_cfg(LR20XX_SYSTEM_DIO_7, FAULTS | TX_DONE | TIMEOUT));
     ok(c.clear_irq_status(u32::MAX));
     ok(c.set_tx(0));
     ok(c.get_and_clear_irq_status(&mut 0));
@@ -713,7 +719,7 @@ async fn complete_tx_then_rx_command_stream() {
     channel(&mut c, LF, 0, false);
     ok(c.set_dio_irq_cfg(
         LR20XX_SYSTEM_DIO_7,
-        PREAMBLE | RX_DONE | CRC | HEADER | LENGTH | TIMEOUT,
+        FAULTS | PREAMBLE | RX_DONE | CRC | HEADER | LENGTH | TIMEOUT,
     ));
     rx_setup(&mut c, 8);
     ok(c.set_rx(0));
@@ -737,4 +743,18 @@ fn empty_status() -> sys::lr20xx_radio_lora_packet_status_t {
         rssi_signal_pkt_in_dbm: 0,
         rssi_signal_pkt_half_dbm_count: 0,
     }
+}
+
+#[tokio::test]
+async fn read_and_clear_system_errors_on_irq() {
+    let irq = (LR20XX_SYSTEM_IRQ_ERROR as u32).to_be_bytes();
+    let (mut r, mut c) = pair(&[&irq, &[0, 4]]);
+    assert!(matches!(
+        r.process_irq_event(RadioMode::Transmit, true).await,
+        Err(RadioError::InvalidConfiguration)
+    ));
+    ok(c.get_and_clear_irq_status(&mut 0));
+    ok(c.get_errors(&mut 0));
+    ok(c.clear_errors());
+    compare(&r, &c);
 }
