@@ -210,6 +210,7 @@ async fn sync_words() {
         r.set_lora_sync_word(word).await.unwrap();
         ok(c.lora_set_syncword(legacy));
     }
+    assert_eq!(r.set_lora_sync_word(0x0414).await, Err(RadioError::InvalidSyncWord));
     assert_eq!(r.set_lora_sync_word(0x1234).await, Err(RadioError::InvalidSyncWord));
     compare(&r, &c);
 }
@@ -245,7 +246,12 @@ fn setup(c: &mut Reference, tcxo: bool, word: u8) {
     ));
     if tcxo {
         for (dio, mask) in [(LR20XX_SYSTEM_DIO_5, 6), (LR20XX_SYSTEM_DIO_11, 24)] {
-            ok(c.set_dio_function(dio, LR20XX_SYSTEM_DIO_FUNC_RF_SWITCH, LR20XX_SYSTEM_DIO_DRIVE_NONE));
+            let drive = if dio == LR20XX_SYSTEM_DIO_5 {
+                LR20XX_SYSTEM_DIO_DRIVE_PULL_UP
+            } else {
+                LR20XX_SYSTEM_DIO_DRIVE_NONE
+            };
+            ok(c.set_dio_function(dio, LR20XX_SYSTEM_DIO_FUNC_RF_SWITCH, drive));
             ok(c.set_dio_rf_switch_cfg(dio, mask));
         }
     }
@@ -293,6 +299,15 @@ async fn tcxo_dcdc_and_antenna_switches() {
 
 #[tokio::test]
 async fn invalid_board_settings() {
+    for (millivolts, startup_ticks) in [(1800, 0), (1900, 100)] {
+        let (mut r, c) = pair(&[]);
+        r.config.tcxo = Some(Tcxo {
+            millivolts,
+            startup_ticks,
+        });
+        assert_eq!(r.init_lora(0x3444).await, Err(RadioError::InvalidConfiguration));
+        compare(&r, &c);
+    }
     for (irq, switches) in [
         (4, &[][..]),
         (12, &[]),

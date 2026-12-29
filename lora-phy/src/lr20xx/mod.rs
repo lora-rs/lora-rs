@@ -40,6 +40,39 @@ pub struct Config {
     pub rf_switches: &'static [(u8, u8)],
 }
 
+impl Config {
+    // Validate board settings before writing any configuration commands.
+    fn validate(&self) -> Result<Option<[u8; 7]>, RadioError> {
+        let irq = self.irq_dio;
+        if !(5..=11).contains(&irq) {
+            return Err(RadioError::InvalidConfiguration);
+        }
+        let mut used = 1u16 << irq;
+        for &(dio, mask) in self.rf_switches {
+            if !(5..=11).contains(&dio) || used & (1 << dio) != 0 || mask > 31 {
+                return Err(RadioError::InvalidConfiguration);
+            }
+            used |= 1 << dio;
+        }
+        let Some(tcxo) = self.tcxo else { return Ok(None) };
+        let voltage = [1600, 1700, 1800, 2200, 2400, 2700, 3000, 3300]
+            .iter()
+            .position(|&v| v == tcxo.millivolts)
+            .ok_or(RadioError::InvalidConfiguration)?;
+        if tcxo.startup_ticks == 0 {
+            return Err(RadioError::InvalidConfiguration);
+        }
+        let [a, b, c, d] = tcxo.startup_ticks.to_be_bytes();
+        Ok(Some([1, 0x20, voltage as u8, a, b, c, d]))
+    }
+}
+
+// lr20xx_system_set_dio_function specifies pull-up for DIO5 in sleep.
+fn dio_function(dio: u8, function: u8) -> [u8; 4] {
+    let drive = if dio == 5 { 2 } else { 0 };
+    [1, 0x12, dio, function << 4 | drive]
+}
+
 /// Asynchronous LR2021 radio.
 pub struct Lr20xx<SPI, IV> {
     intf: SpiInterface<SPI, IV>,
@@ -167,30 +200,13 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
     }
 
     async fn init_lora(&mut self, sync_word: u16) -> Result<(), RadioError> {
+        let tcxo = self.config.validate()?;
         let irq = self.config.irq_dio;
-        if !(5..=11).contains(&irq) {
-            return Err(RadioError::InvalidConfiguration);
-        }
-        let mut used = 1u16 << irq;
-        for &(dio, mask) in self.config.rf_switches {
-            if !(5..=11).contains(&dio) || used & (1 << dio) != 0 || mask > 31 {
-                return Err(RadioError::InvalidConfiguration);
-            }
-            used |= 1 << dio;
-        }
         self.calibration = None;
         self.channel = None;
         self.write(&[1, 0x21, if self.config.use_dcdc { 2 } else { 0 }]).await?;
-        if let Some(tcxo) = self.config.tcxo {
-            let voltage = [1600, 1700, 1800, 2200, 2400, 2700, 3000, 3300]
-                .iter()
-                .position(|&v| v == tcxo.millivolts)
-                .ok_or(RadioError::InvalidConfiguration)?;
-            if tcxo.startup_ticks == 0 {
-                return Err(RadioError::InvalidConfiguration);
-            }
-            let [a, b, c, d] = tcxo.startup_ticks.to_be_bytes();
-            self.write(&[1, 0x20, voltage as u8, a, b, c, d]).await?;
+        if let Some(cmd) = tcxo {
+            self.write(&cmd).await?;
         }
         self.write(&[1, 0x18, 0]).await?;
         if self.response::<2>(&[1, 0x10]).await? != [0, 0] {
@@ -203,9 +219,9 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
                 return Err(RadioError::InvalidConfiguration);
             }
         }
-        self.write(&[1, 0x12, irq, 0x10]).await?;
+        self.write(&dio_function(irq, 1)).await?;
         for &(dio, mask) in self.config.rf_switches {
-            self.write(&[1, 0x12, dio, 0x20]).await?;
+            self.write(&dio_function(dio, 2)).await?;
             self.write(&[1, 0x13, dio, mask]).await?;
         }
         self.write(&[2, 7, 0]).await?;
@@ -213,7 +229,12 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
     }
 
     async fn set_lora_sync_word(&mut self, word: u16) -> Result<(), RadioError> {
-        self.write(&[2, 0x23, sync_word_to_legacy(word)?]).await
+        let sync = sync_word_to_legacy(word)?;
+        // lr20xx_radio_lora_set_syncword requires a nonzero first block.
+        if sync & 0xf0 == 0 {
+            return Err(RadioError::InvalidSyncWord);
+        }
+        self.write(&[2, 0x23, sync]).await
     }
 
     fn create_modulation_params(
