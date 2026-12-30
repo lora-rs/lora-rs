@@ -19,6 +19,7 @@ use crate::{
 
 #[cfg(feature = "class-c")]
 use self::radio::RxQuality;
+use lora_modulation::Modulation;
 #[cfg(feature = "class-c")]
 use lorawan::types::DeviceClass;
 
@@ -1454,9 +1455,9 @@ pub trait Timings {
     /// preamble timeout.
     fn get_rx_window_timing(&self, rf: &RfConfig) -> RxWindowTiming {
         const PREAMBLE_SYMBOLS: u16 = 13;
-        let bb = match rf.modulation.lora() {
-            Some(bb) => bb,
-            None => unimplemented!("non-LoRa receive window timing"),
+        let bb = match rf.modulation {
+            Modulation::LoRa(bb) => bb,
+            _ => unimplemented!("non-LoRa receive window timing"),
         };
         RxWindowTiming {
             offset_ms: -(self.get_rx_window_lead_time_ms().min(i32::MAX as u32) as i32),
