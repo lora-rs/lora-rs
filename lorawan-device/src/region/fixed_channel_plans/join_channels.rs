@@ -335,7 +335,7 @@ mod test {
     /// not from the device's configured data rate.
     #[test]
     fn test_join_rx1_datarate_follows_forced_join_dr() {
-        use lora_modulation::{Bandwidth, SpreadingFactor};
+        use lora_modulation::{Bandwidth, Modulation, SpreadingFactor};
 
         let mut rng = rand_core::OsRng;
         let mut mac = Mac::new(US915::new().into(), 21, 2, ModulationSupport::LORA);
@@ -350,23 +350,26 @@ mod test {
         for _ in 0..9 {
             let (tx_config, rx_windows, _) =
                 mac.join_otaa::<_, 255>(&mut rng, credentials.clone(), &mut buf, None).unwrap();
-            if tx_config.rf.modulation.lora().unwrap().bw == Bandwidth::_500KHz {
+            let Modulation::LoRa(tx) = tx_config.rf.modulation else { panic!("expected LoRa") };
+            let Modulation::LoRa(rx1) = rx_windows.rx1.modulation else { panic!("expected LoRa") };
+            if tx.bw == Bandwidth::_500KHz {
                 // Join on the fat bank is forced to DR4 (SF8/500kHz)...
-                assert_eq!(tx_config.rf.modulation.lora().unwrap().sf, SpreadingFactor::_8);
+                assert_eq!(tx.sf, SpreadingFactor::_8);
                 // ...so RX1 must open at DR13 (SF7/500kHz), not at the DR derived from the
                 // device's configured data rate (DR0 => RX1 DR10, SF10/500kHz).
-                assert_eq!(rx_windows.rx1.modulation.lora().unwrap().bw, Bandwidth::_500KHz);
-                assert_eq!(rx_windows.rx1.modulation.lora().unwrap().sf, SpreadingFactor::_7);
+                assert_eq!(rx1.bw, Bandwidth::_500KHz);
+                assert_eq!(rx1.sf, SpreadingFactor::_7);
                 checked_fat_bank = true;
             } else {
                 // Joins on 125 kHz channels are forced to DR0 => RX1 at DR10 (SF10/500kHz)
-                assert_eq!(tx_config.rf.modulation.lora().unwrap().sf, SpreadingFactor::_10);
-                assert_eq!(rx_windows.rx1.modulation.lora().unwrap().bw, Bandwidth::_500KHz);
-                assert_eq!(rx_windows.rx1.modulation.lora().unwrap().sf, SpreadingFactor::_10);
+                assert_eq!(tx.sf, SpreadingFactor::_10);
+                assert_eq!(rx1.bw, Bandwidth::_500KHz);
+                assert_eq!(rx1.sf, SpreadingFactor::_10);
             }
             // RX2 is always DR8 (SF12/500kHz) at 923.3 MHz for US915
             assert_eq!(rx_windows.rx2.frequency, 923_300_000);
-            assert_eq!(rx_windows.rx2.modulation.lora().unwrap().sf, SpreadingFactor::_12);
+            let Modulation::LoRa(rx2) = rx_windows.rx2.modulation else { panic!("expected LoRa") };
+            assert_eq!(rx2.sf, SpreadingFactor::_12);
             mac.rx2_complete(None);
         }
         assert!(checked_fat_bank, "9 join attempts must include one 500 kHz channel");
@@ -376,7 +379,7 @@ mod test {
     #[test]
     #[cfg(feature = "region-au915")]
     fn test_au915_join_datarates() {
-        use lora_modulation::{Bandwidth, SpreadingFactor};
+        use lora_modulation::{Bandwidth, Modulation, SpreadingFactor};
 
         let mut mac = Mac::new(AU915::new().into(), 21, 2, ModulationSupport::LORA);
         let mut buf: RadioBuffer<255> = RadioBuffer::new();
@@ -391,8 +394,8 @@ mod test {
             let (tx_config, rx_windows, _) = mac
                 .join_otaa::<_, 255>(&mut rand_core::OsRng, credentials.clone(), &mut buf, None)
                 .unwrap();
-            let tx = tx_config.rf.modulation.lora().unwrap();
-            let rx1 = rx_windows.rx1.modulation.lora().unwrap();
+            let Modulation::LoRa(tx) = tx_config.rf.modulation else { panic!("expected LoRa") };
+            let Modulation::LoRa(rx1) = rx_windows.rx1.modulation else { panic!("expected LoRa") };
             assert_eq!(rx1.bw, Bandwidth::_500KHz);
             // The 125 kHz channels sit on a 200 kHz grid, the 500 kHz channels are off it.
             if (tx_config.rf.frequency - 915_200_000) % 200_000 == 0 {

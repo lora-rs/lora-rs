@@ -3,6 +3,7 @@
 use super::net::{ExchangeAction, Net, Pkt};
 use super::util;
 use crate::mac::frame_airtime_ms;
+use lora_modulation::Modulation;
 use lorawan::types::DR;
 
 /// On EU868 SF12 the airtime is about 1.3 s, so the silence a transmission
@@ -34,11 +35,8 @@ async fn eu868_sf12_repetitions_wait_out_the_very_long_silence() {
 
         let up0 = r.uplink(0);
         let modulation = &up0.tx_config().rf.modulation;
-        assert_eq!(
-            modulation.lora().unwrap().sf,
-            lora_modulation::SpreadingFactor::_12,
-            "the uplink should be on SF12"
-        );
+        let Modulation::LoRa(bb) = modulation else { panic!("expected LoRa") };
+        assert_eq!(bb.sf, lora_modulation::SpreadingFactor::_12, "the uplink should be on SF12");
         let toa = frame_airtime_ms(modulation, up0.data().len().min(255) as u8);
         // ToA * (2^n - 1)
         let silence = u64::from(toa) * ((1u64 << n) - 1);

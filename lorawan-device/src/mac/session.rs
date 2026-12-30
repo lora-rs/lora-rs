@@ -958,6 +958,7 @@ mod tests {
     use crate::region;
     use crate::{AppSKey, Downlink, NwkSKey};
     use core::num::NonZeroU8;
+    use lora_modulation::Modulation;
     use lorawan::creator::{DataFrame, Payload};
     use lorawan::default_crypto::DefaultCrypto;
     use lorawan::maccommandcreator::LinkADRAnsCreator;
@@ -1008,7 +1009,7 @@ mod tests {
         let (tx_config, _, _) =
             mac.join_otaa(&mut rand::rngs::OsRng, credentials, &mut buf, None).unwrap();
 
-        let bb = tx_config.rf.modulation.lora().unwrap();
+        let Modulation::LoRa(bb) = tx_config.rf.modulation else { panic!("expected LoRa") };
         assert_eq!(bb.sf, lora_modulation::SpreadingFactor::_10);
         assert_eq!(bb.bw, lora_modulation::Bandwidth::_125KHz);
     }
@@ -2761,7 +2762,8 @@ mod tests {
             let mut buf: RadioBuffer<256> = RadioBuffer::new();
             let send_data = SendData { data: &[1], fport: 1, confirmed: false };
             let (_, rx_windows, _) = mac.send(&mut SeqRng(0), &mut buf, &send_data, None).unwrap();
-            rx_windows.rx1.modulation.lora().unwrap().sf
+            let Modulation::LoRa(bb) = rx_windows.rx1.modulation else { panic!("expected LoRa") };
+            bb.sf
         }
         let mut mac = Mac::new(
             region::Configuration::new(region::Region::AS923_1),
