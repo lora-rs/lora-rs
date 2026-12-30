@@ -1,0 +1,18 @@
+# What a DUT does in each paired scenario, written once against the
+# `lorawan-device` API for all boards. Also holds the constants shared
+# between the firmware and the network fixture.
+[package]
+name = "lora-hil-device-steps"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+lorawan-device = { path = "../../lorawan-device" }
+embedded-hal-async = "1.0.0"
+rand_core = "0.6"
+defmt = { version = "1", optional = true }
+
+[features]
+defmt = ["dep:defmt", "lorawan-device/defmt-03"]

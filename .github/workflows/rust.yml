@@ -14,6 +14,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  hil-software:
+    name: HIL host checks and firmware builds
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup target add thumbv7em-none-eabi thumbv6m-none-eabi
+      - name: Test the network fixture and compile the hardware suites
+        working-directory: hil-test/tests-hil
+        run: |
+          cargo test --locked --lib
+          cargo test --locked --tests --no-run
+      - name: Build all six firmware configurations
+        run: hil-test/ci/build-firmware.sh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/hil-firmware
+
   build:
     name: Build and run tests and build-test examples
     runs-on: ubuntu-latest

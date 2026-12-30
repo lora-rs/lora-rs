@@ -1,0 +1,2 @@
+# Pin the independently built host and firmware test programs.
+!tests-hil*/Cargo.lock

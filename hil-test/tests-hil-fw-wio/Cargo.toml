@@ -1,0 +1,38 @@
+[package]
+name = "lora-hil-fw-tests-wio"
+edition = "2021"
+version = "0.1.0"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+embassy-nrf = { version = "0.11", features = ["defmt", "nrf52840", "nfc-pins-as-gpio", "time-driver-rtc1", "gpiote", "time"] }
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.5", features = ["defmt"] }
+embedded-hal-async = "1"
+embedded-hal-bus = { version = "0.3", features = ["async"] }
+cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m-rt = "0.7"
+defmt = "1"
+defmt-rtt = "1"
+semihosting = "0.1"
+lora-phy = { path = "../../lora-phy", features = ["lorawan-radio", "defmt-03"] }
+lorawan-device = { path = "../../lorawan-device", features = ["embassy-time", "defmt-03"] }
+
+[dev-dependencies]
+lora-hil-device-steps = { path = "../device-steps", features = ["defmt"] }
+embedded-test = { version = "0.7.2", features = ["embassy-010", "defmt"] }
+
+[[bin]]
+name = "smoke"
+path = "src/smoke.rs"
+test = false
+harness = false
+
+[[test]]
+name = "join"
+path = "src/join.rs"
+harness = false
+
+[profile.release]
+debug = 2

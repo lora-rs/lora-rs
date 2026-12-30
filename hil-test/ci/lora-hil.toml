@@ -1,0 +1,33 @@
+# The US915 bench as a CI runner reaches it: rigd (rig lease and gateway
+# relay) and probe-rs serve, each through a local tunnel proxy. The workflow
+# writes the token files.
+
+[rig]
+name = "lora-hil"
+lease = { addr = "127.0.0.1:4830", token_file = "/home/runner/.config/lora-hil/rigd-token" }
+
+[[instrument]]
+name = "gateway"
+kind = "udp-relay"
+address = "127.0.0.1:1730"
+
+[[target]]
+name = "wl55"
+chip = "STM32WL55JCIx"
+probe = "0483:374e:002700443234511733353533"
+probe_host = "ws://127.0.0.1:3000"
+token_file = "/home/runner/.config/lora-hil/probe-rs-token"
+
+[[target]]
+name = "l072"
+chip = "STM32L072CZTx"
+probe = "0483:374b:066EFF495351677867143312"
+probe_host = "ws://127.0.0.1:3000"
+token_file = "/home/runner/.config/lora-hil/probe-rs-token"
+
+[[target]]
+name = "lr1110"
+chip = "STM32L476RGTx"
+probe = "0483:374b:066AFF313656393143013410"
+probe_host = "ws://127.0.0.1:3000"
+token_file = "/home/runner/.config/lora-hil/probe-rs-token"
