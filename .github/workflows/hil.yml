@@ -1,28 +1,207 @@
 name: HIL bench
 
+# Only main may use the hil-rig environment. Authorize the exact head before
+# queuing either rig. A fork can supply device images, never host code.
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: ["Continuous Integration"]
+    types: [completed]
   push:
-    branches: [hil-tests]
-  pull_request:
-    branches: [hil-tests]
+    branches: [main]
+    paths:
+      - "lora-modulation/**"
+      - "lora-phy/**"
+      - "lorawan-encoding/**"
+      - "lorawan-macros/**"
+      - "lorawan-device/**"
+      - "hil-test/**"
+      - ".github/workflows/hil.yml"
 
-concurrency:
-  group: hil-bench
-  cancel-in-progress: false
+env:
+  PROBE_RS_VERSION: "0.32.0"
 
 jobs:
-  paired-scenarios:
-    runs-on: [self-hosted, lora-hil]
-    timeout-minutes: 30
+  authorize:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        github.event.comment.body == '/hil' && github.run_attempt == 1) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      host: ${{ steps.check.outputs.host }}
+      revision: ${{ steps.check.outputs.revision }}
+      artifact: ${{ steps.check.outputs.artifact }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: check
+        run: python3 hil-test/ci/authorize.py
+        env:
+          GH_TOKEN: ${{ github.token }}
 
-      - name: Run paired HIL scenarios
+  paired-scenarios:
+    needs: authorize
+    if: >-
+      needs.authorize.outputs.revision != '' &&
+      (github.event_name != 'issue_comment' || github.run_attempt == 1)
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: hil-bench-${{ matrix.region }}
+      cancel-in-progress: false
+    name: ${{ matrix.region }}
+    runs-on: ubuntu-latest
+    environment: hil-rig
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job per rig; they share nothing, so they run side by side. A
+        # rig's suites drive one gateway, so they run one after another:
+        # scenarios and nvm = NUCLEO-WL55JC, scenarios_l072 = B-L072Z
+        # (SX1276), scenarios_lr1110 = NUCLEO-L476RG with the LR1110 shield,
+        # scenarios_e5 = Wio-E5 mini, scenarios_wio = Wio Tracker L1.
+        include:
+          - region: US915
+            rig: lora-hil
+            rig_host: hil-rig.louis.rodeo
+            probe_host: hil-probe.louis.rodeo
+            suites: scenarios nvm scenarios_l072 scenarios_lr1110
+          - region: EU868
+            rig: lora-hil-eu
+            rig_host: hil-rig-eu.louis.rodeo
+            probe_host: hil-probe-eu.louis.rodeo
+            suites: scenarios_e5 scenarios_wio
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.authorize.outputs.host }}
+          persist-credentials: false
+
+      - name: Read reviewed firmware as data only
+        if: needs.authorize.outputs.artifact != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.authorize.outputs.artifact }}
+          HIL_IMAGES: ${{ runner.temp }}/firmware
         run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          export HIL_FW_CRATE="$GITHUB_WORKSPACE/tests-hil-fw"
-          export HIL_FW_OFFLINE=0
-          export CARGO_TARGET_DIR=/tmp/hil-target
-          cd /bench/lora-hil-harness
-          cargo test --locked --test scenarios -- --test-threads 1
+          ulimit -f 204800
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/images.zip"
+          python3 hil-test/ci/firmware.py "$RUNNER_TEMP/images.zip"
+          echo "HIL_IMAGES=$HIL_IMAGES" >> "$GITHUB_ENV"
+
+      - name: Install Rust targets
+        run: rustup target add thumbv7em-none-eabi thumbv6m-none-eabi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.rig }}
+          workspaces: |
+            hil-test/tests-hil
+            hil-test/tests-hil-fw
+            hil-test/tests-hil-fw-l072
+            hil-test/tests-hil-fw-lr1110
+            hil-test/tests-hil-fw-wio
+
+      # probe-rs with the remote feature (release binaries omit it).
+      - name: Cache probe-rs
+        id: cache-probe-rs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/probe-rs
+          key: probe-rs-remote-${{ env.PROBE_RS_VERSION }}
+      - name: Install probe-rs (remote feature)
+        if: steps.cache-probe-rs.outputs.cache-hit != 'true'
+        run: cargo install probe-rs-tools@${{ env.PROBE_RS_VERSION }} --locked --features remote
+
+      - name: Install the matching Banc probe runner
+        run: cargo install --locked banc-host@0.0.7 --bin banc-probe-runner
+
+      - name: Build firmware before acquiring the rig
+        if: needs.authorize.outputs.artifact == '0'
+        run: hil-test/ci/build-firmware.sh "${{ matrix.region }}"
+        env:
+          CARGO_TARGET_DIR: /tmp/hil-target
+
+      - name: Verify cloudflared
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cloudflared" \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64
+          echo "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2  $RUNNER_TEMP/cloudflared" | sha256sum -c -
+          chmod 700 "$RUNNER_TEMP/cloudflared"
+
+      - name: Open tunnels to the rig
+        env:
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          "$RUNNER_TEMP/cloudflared" access tcp --hostname "${{ matrix.rig_host }}" --url 127.0.0.1:4830 &
+          "$RUNNER_TEMP/cloudflared" access tcp --hostname "${{ matrix.probe_host }}" --url 127.0.0.1:3000 &
+
+      - name: Configure the rig and authenticate with probe-rs
+        env:
+          RIGD_TOKEN: ${{ secrets.RIGD_TOKEN }}
+          PROBE_RS_REMOTE_TOKEN: ${{ secrets.PROBE_RS_TOKEN }}
+        run: |
+          umask 077
+          install -d -m 700 "$HOME/.config/lora-hil"
+          printf '%s' "$RIGD_TOKEN" > "$HOME/.config/lora-hil/rigd-token"
+          printf '%s' "$PROBE_RS_REMOTE_TOKEN" > "$HOME/.config/lora-hil/probe-rs-token"
+          for attempt in 1 2 3; do
+            if timeout 15 probe-rs list --host ws://127.0.0.1:3000; then exit 0; fi
+            sleep 2
+          done
+          echo "::error::probe-rs authentication or tunnel failed"
+          exit 1
+
+      # The first suite authenticates with rigd and waits for the gateway.
+      - name: Run paired HIL scenarios
+        working-directory: hil-test/tests-hil
+        env:
+          BANC_RIG: ${{ github.workspace }}/hil-test/ci/${{ matrix.rig }}.toml
+          BANC_LEASE_HOLDER: github-${{ github.run_id }}-${{ github.run_attempt }}
+          BANC_ARTIFACTS: ${{ runner.temp }}/banc-artifacts
+          CARGO_TARGET_DIR: /tmp/hil-target
+        run: python3 ../ci/run.py ${{ matrix.suites }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hil-${{ matrix.region }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/banc-artifacts
+          if-no-files-found: warn
+
+  report:
+    needs: [authorize, paired-scenarios]
+    if: >-
+      always() && needs.authorize.outputs.revision != '' &&
+      (github.event_name == 'workflow_run' || (github.event_name == 'issue_comment' && github.run_attempt == 1))
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Report the hardware verdict on the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.authorize.outputs.revision }}
+          RESULT: ${{ needs.paired-scenarios.result }}
+        run: |
+          case "$RESULT" in success|failure) ;; *) RESULT=error ;; esac
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$REVISION" \
+            -f context='HIL bench' -f state="$RESULT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

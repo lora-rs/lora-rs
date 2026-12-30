@@ -1,0 +1,24 @@
+# The EU868 bench as a CI runner reaches it; see lora-hil.toml.
+
+[rig]
+name = "lora-hil-eu"
+lease = { addr = "127.0.0.1:4830", token_file = "/home/runner/.config/lora-hil/rigd-token" }
+
+[[instrument]]
+name = "gateway"
+kind = "udp-relay"
+address = "127.0.0.1:1730"
+
+[[target]]
+name = "e5"
+chip = "STM32WLE5JC"
+probe = "2e8a:000c-0:E6647C7403969B30"
+probe_host = "ws://127.0.0.1:3000"
+token_file = "/home/runner/.config/lora-hil/probe-rs-token"
+
+[[target]]
+name = "wio"
+chip = "nRF52840_xxAA"
+probe = "2e8a:000c-0:E6647C74036C7230"
+probe_host = "ws://127.0.0.1:3000"
+token_file = "/home/runner/.config/lora-hil/probe-rs-token"

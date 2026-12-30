@@ -1,0 +1,53 @@
+# Host-side HIL suite: the network fixture (Semtech-UDP "network server")
+# and the paired scenarios that drive tests-hil-fw on the bench DUT.
+# Excluded from the library workspace. Without a rig configuration the
+# hardware suites report their cases as ignored.
+
+[package]
+name = "lora-tests-hil"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "lora_hil_harness"
+
+[dependencies]
+semtech-udp = { version = "0.12.2", features = ["server"] }
+tokio = { version = "1.53.1", features = ["full"] }
+lorawan = { path = "../../lorawan-encoding" }
+# From the registry, NOT ../lora-modulation: semtech-udp's DataRate is built
+# from the crates.io lora-modulation's types, and a path dep would be a
+# second, incompatible instance of the crate.
+lora-modulation = "0.1.5"
+banc-host = "=0.0.7"
+lora-hil-device-steps = { path = "../device-steps" }
+
+[dev-dependencies]
+banc-relay = "=0.0.1"
+
+# banc runner: runtime self-skip off-rig, cross-process rig lock, evidence
+# attached to failures.
+[[test]]
+name = "scenarios"
+harness = false
+
+[[test]]
+name = "scenarios_l072"
+harness = false
+
+[[test]]
+name = "scenarios_lr1110"
+harness = false
+
+[[test]]
+name = "scenarios_e5"
+harness = false
+
+[[test]]
+name = "nvm"
+harness = false
+
+[[test]]
+name = "scenarios_wio"
+harness = false

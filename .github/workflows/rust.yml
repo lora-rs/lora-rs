@@ -14,6 +14,38 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  hil-software:
+    name: HIL host checks and firmware builds
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: rustup target add thumbv7em-none-eabi thumbv6m-none-eabi
+      - name: Test the HIL authorization and artifact checks
+        run: python3 -m unittest discover -s hil-test/ci
+      - name: Test the network fixture and compile the hardware suites
+        working-directory: hil-test/tests-hil
+        run: |
+          cargo test --locked --lib
+          cargo test --locked --tests --no-run
+      - name: Build all six firmware configurations
+        run: hil-test/ci/build-firmware.sh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/hil-firmware
+          HIL_EXPORT: ${{ runner.temp }}/images
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: hil-firmware-${{ github.event.number }}-${{ github.event.pull_request.head.sha }}
+          overwrite: true
+          path: ${{ runner.temp }}/images/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Build and run tests and build-test examples
     runs-on: ubuntu-latest
