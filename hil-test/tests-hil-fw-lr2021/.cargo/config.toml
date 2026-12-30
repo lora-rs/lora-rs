@@ -1,0 +1,9 @@
+[build]
+target = "xtensa-esp32s3-none-elf"
+rustflags = ["-C", "link-arg=-Tembedded-test.x", "-C", "link-arg=-Tlinkall.x"]
+
+[unstable]
+build-std = ["core"]
+
+[target.xtensa-esp32s3-none-elf]
+runner = "./runner.sh"

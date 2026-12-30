@@ -22,3 +22,10 @@ chip = "nRF52840_xxAA"
 probe = "2e8a:000c-0:E6647C74036C7230"
 probe_host = "ws://127.0.0.1:3000"
 token_file = "/home/runner/.config/lora-hil/probe-rs-token"
+
+[[target]]
+name = "lr2021"
+chip = "esp32s3"
+probe = "303a:1001:3C:0D:0D:98:F3:A4"
+probe_host = "ws://127.0.0.1:3000"
+token_file = "/home/runner/.config/lora-hil/probe-rs-token"

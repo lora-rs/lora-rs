@@ -19,6 +19,7 @@ pub const STM32WL_DEVEUI: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1];
 pub const L072_DEVEUI: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 2];
 pub const LR1110_DEVEUI: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 3];
 pub const WIO_DEVEUI: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 4];
+pub const LR2021_DEVEUI: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 5];
 
 /// The uplink every scenario sends once joined.
 pub const HEARTBEAT: [u8; 4] = [0xC0, 0xFF, 0xEE, 0x01];
