@@ -1,4 +1,4 @@
-use lora_modulation::{Bandwidth, SpreadingFactor};
+use lora_modulation::{Bandwidth, Modulation, SpreadingFactor};
 use lorawan::maccommands::parse_uplink_mac_commands;
 use lorawan::types::DR;
 
@@ -29,13 +29,13 @@ async fn rxparamsetup_eu868() {
     r.expect_rx_complete();
     // Validate RX1 data rate (RX1DROffset = 2)
     let rx_conf = r.rx_config(1);
-    let bb = rx_conf.rf.modulation.lora().unwrap();
+    let Modulation::LoRa(bb) = rx_conf.rf.modulation else { panic!("expected LoRa") };
     assert_eq!(bb.sf, SpreadingFactor::_12);
     assert_eq!(bb.bw, Bandwidth::_125KHz);
     // RX2 frequency and DR override
     let rx_conf = r.rx_config(2);
     assert_eq!(rx_conf.rf.frequency, 868525000);
-    let bb = rx_conf.rf.modulation.lora().unwrap();
+    let Modulation::LoRa(bb) = rx_conf.rf.modulation else { panic!("expected LoRa") };
     assert_eq!(bb.sf, SpreadingFactor::_10);
     assert_eq!(bb.bw, Bandwidth::_125KHz);
     let mut uplink = r.uplink(0).clone();
