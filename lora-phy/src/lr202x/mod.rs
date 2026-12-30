@@ -1,4 +1,4 @@
-//! Semtech LR20xx LoRa radio, targeting the dual-band LR2021.
+//! Dual-band LoRa driver for the Semtech LR202x family.
 //!
 //! Supply a mode-0 SPI device supporting in-transaction delays for NSS
 //! wake and an [InterfaceVariant] for reset, BUSY, IRQ and optional MCU
@@ -102,8 +102,10 @@ fn dio_function(dio: u8, function: u8) -> [u8; 4] {
     [1, 0x12, dio, function << 4 | drive]
 }
 
-/// Asynchronous LR2021 radio.
-pub struct Lr20xx<SPI, IV> {
+/// Asynchronous LR202x LoRa radio.
+///
+/// The LR2022 should work with this driver, but has not been tested on hardware.
+pub struct Lr202x<SPI, IV> {
     intf: SpiInterface<SPI, IV>,
     config: Config,
     sleeping: bool,
@@ -119,7 +121,7 @@ fn high_band(hz: u32) -> Result<bool, RadioError> {
     }
 }
 
-impl<SPI: SpiDevice, IV: InterfaceVariant> Lr20xx<SPI, IV> {
+impl<SPI: SpiDevice, IV: InterfaceVariant> Lr202x<SPI, IV> {
     /// Construct the radio without accessing the bus.
     pub fn new(spi: SPI, iv: IV, config: Config) -> Self {
         Self {
@@ -178,7 +180,7 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> Lr20xx<SPI, IV> {
     }
 }
 
-impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
+impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr202x<SPI, IV> {
     const SUPPORTS_WARM_START: bool = true;
     const SUPPORTS_TIMED_SINGLE_RX: bool = true;
     const MAX_SINGLE_RX_SYMBOLS: u16 = 255;
@@ -511,7 +513,7 @@ impl<SPI: SpiDevice, IV: InterfaceVariant> RadioKind for Lr20xx<SPI, IV> {
         if clear {
             if flags & irq::ERROR != 0 {
                 let errors = u16::from_be_bytes(self.response(&[1, 0x10]).await?);
-                warn!("LR20xx system errors {=u16:04x}", errors);
+                warn!("LR202x system errors {=u16:04x}", errors);
                 self.write(&[1, 0x11]).await?;
             }
             match (&mode, &event) {

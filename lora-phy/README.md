@@ -64,7 +64,7 @@ For developers wishing to add support for new LoRa chips or enhance support for 
 
 Example RadioKind implementations and ancillary information:
 
-- [The LR20xx driver for dual-band LR2021 radios](https://github.com/lora-rs/lora-rs/tree/main/lora-phy/src/lr20xx)
+- [The dual-band LR202x LoRa driver](https://github.com/lora-rs/lora-rs/tree/main/lora-phy/src/lr202x)
 - <a href="https://github.com/lora-rs/lora-rs/tree/main/lora-phy/src/sx126x">the Sx126x radio kind supporting sx1261 and sx1262 radios</a>;
 - <a href="https://github.com/lora-rs/lora-rs/tree/main/lora-phy/src/sx127x">the Sx127x radio kind supporting sx1272 and sx1276 radios</a>.
 

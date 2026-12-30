@@ -27,14 +27,14 @@ struct State {
 struct Chip(Rc<RefCell<State>>);
 
 impl Chip {
-    async fn start(&self) -> LoRa<Lr20xx<Self, Self>, Delayer> {
+    async fn start(&self) -> LoRa<Lr202x<Self, Self>, Delayer> {
         let config = Config {
             use_dcdc: false,
             tcxo: None,
             irq_dio: 7,
             rf_switches: &[],
         };
-        LoRa::new(Lr20xx::new(self.clone(), self.clone(), config), true, Delayer)
+        LoRa::new(Lr202x::new(self.clone(), self.clone(), config), true, Delayer)
             .await
             .unwrap()
     }

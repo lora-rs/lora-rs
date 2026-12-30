@@ -13,7 +13,7 @@ use smtc_modem_cores::{
 use std::vec::Vec;
 mod fixture;
 use fixture::Bus;
-type Radio = Lr20xx<Bus, DummyVariant>;
+type Radio = Lr202x<Bus, DummyVariant>;
 type Reference = Context<Bus>;
 
 fn pair(replies: &[&[u8]]) -> (Radio, Reference) {
@@ -27,7 +27,7 @@ fn pair(replies: &[&[u8]]) -> (Radio, Reference) {
         tcxo: None,
         rf_switches: &[],
     };
-    (Lr20xx::new(bus.clone(), DummyVariant, cfg), Context::new(bus))
+    (Lr202x::new(bus.clone(), DummyVariant, cfg), Context::new(bus))
 }
 
 fn compare(r: &Radio, c: &Reference) {
