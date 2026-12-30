@@ -130,13 +130,28 @@ BANC_RIG=/path/to/banc-rig.toml cargo test --locked --test scenarios_e5 -- --tes
 A suite builds and flashes its firmware crate, so it overwrites whatever
 is on the board.
 
-The `HIL bench` workflow (`.github/workflows/hil.yml`) runs every suite in
-the table, one job per bench, on GitHub-hosted runners that reach the
-benches over authenticated tunnels. It runs on `main` and on pull requests
-from branches in this repository, once a maintainer approves the run. The
-rig configs it uses are in `ci/`. The ordinary Rust workflow tests the host
-fixture and compiles the suites and firmware without hardware secrets,
-including for forks.
+## Running hardware in CI
+
+The Rust workflow tests the host fixture and builds six firmware images on
+every PR without rig credentials. After it passes, `HIL bench` runs both
+regions automatically if the PR author and the actor who triggered CI both
+have write access to this repository. This includes personal forks.
+
+For other PRs, anyone with write access can review the firmware and build
+changes, wait for green CI, then post **`/hil`** as a new PR comment.
+This flashes real boards. Each new revision needs fresh approval. If the
+build has expired after seven days, rerun all software jobs first.
+
+Only the `main` branch can use the `hil-rig` GitHub environment. The
+workflow on `main` checks permissions and pins the tested commit. For
+forks and comment requests it takes only the six ARM images from the
+matching build. Host tests, scripts and rig configs come from `main`, so
+fork changes to those files get software checks only. Automatic runs on
+in-repository PRs use the author's pinned revision for both sides.
+Relevant pushes to `main` and manual dispatches on `main` also run HIL.
+
+GitHub-hosted runners reach the benches over authenticated tunnels, one
+job per region. Look for the `HIL bench` commit status on the tested SHA.
 `ci/run.py` compares discovered cases with each suite's `results.jsonl`
 and writes the job summary. Check the per-region artifact for evidence
 logs. Missing results or skipped cases fail the job.

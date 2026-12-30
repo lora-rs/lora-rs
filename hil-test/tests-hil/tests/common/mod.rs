@@ -18,6 +18,9 @@ use std::time::Duration;
 pub fn device_suite(env_var: &str, default_crate_dir: String, target: &str) -> DeviceSuite {
     let fw_crate = std::env::var(env_var).unwrap_or(default_crate_dir);
     let mut suite = DeviceSuite::new(fw_crate, "join").target(target);
+    if std::env::var_os("HIL_IMAGES").is_some() {
+        suite.program = concat!(env!("CARGO_MANIFEST_DIR"), "/../ci/flash.sh").into();
+    }
     suite.cargo_args.extend(["--release", "--locked"].map(Into::into));
     if std::env::var("HIL_FW_OFFLINE").map(|v| v != "0").unwrap_or(true) {
         suite.cargo_args.push("--offline".into());

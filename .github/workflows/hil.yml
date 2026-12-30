@@ -1,18 +1,17 @@
 name: HIL bench
 
-# GitHub-hosted runners reaching the two bench rigs over authenticated
-# tunnels: rigd on each rig's CM4 (rig lease + gateway datagram relay, TCP
-# 4830) and probe-rs serve (DUT flash/run, TCP 3000). No self-hosted runner, no
-# workflow code executing on bench machines. Secrets live in the hil-rig
-# environment, whose reviewers approve each run. Pull requests from forks get
-# no secrets, so the job skips them; a maintainer runs those by dispatching
-# this workflow on a branch in this repository.
-
+# Only main may use the hil-rig environment. Authorize the exact head before
+# queuing either rig. A fork can supply device images, never host code.
 permissions:
   contents: read
 
 on:
   workflow_dispatch:
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: ["Continuous Integration"]
+    types: [completed]
   push:
     branches: [main]
     paths:
@@ -23,29 +22,48 @@ on:
       - "lorawan-device/**"
       - "hil-test/**"
       - ".github/workflows/hil.yml"
-  pull_request:
-    branches: [main]
-    paths:
-      - "lora-modulation/**"
-      - "lora-phy/**"
-      - "lorawan-encoding/**"
-      - "lorawan-macros/**"
-      - "lorawan-device/**"
-      - "hil-test/**"
-      - ".github/workflows/hil.yml"
-
-# One run at a time: the rig leases enforce this server-side, but queueing
-# here avoids burning runner minutes waiting on a lease.
-concurrency:
-  group: hil-bench
-  cancel-in-progress: false
 
 env:
   PROBE_RS_VERSION: "0.32.0"
 
 jobs:
+  authorize:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        github.event.comment.body == '/hil' && github.run_attempt == 1) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      host: ${{ steps.check.outputs.host }}
+      revision: ${{ steps.check.outputs.revision }}
+      artifact: ${{ steps.check.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: check
+        run: python3 hil-test/ci/authorize.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   paired-scenarios:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: authorize
+    if: >-
+      needs.authorize.outputs.revision != '' &&
+      (github.event_name != 'issue_comment' || github.run_attempt == 1)
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: hil-bench-${{ matrix.region }}
+      cancel-in-progress: false
     name: ${{ matrix.region }}
     runs-on: ubuntu-latest
     environment: hil-rig
@@ -72,7 +90,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.authorize.outputs.host }}
           persist-credentials: false
+
+      - name: Read reviewed firmware as data only
+        if: needs.authorize.outputs.artifact != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.authorize.outputs.artifact }}
+          HIL_IMAGES: ${{ runner.temp }}/firmware
+        run: |
+          ulimit -f 204800
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/images.zip"
+          python3 hil-test/ci/firmware.py "$RUNNER_TEMP/images.zip"
+          echo "HIL_IMAGES=$HIL_IMAGES" >> "$GITHUB_ENV"
 
       - name: Install Rust targets
         run: rustup target add thumbv7em-none-eabi thumbv6m-none-eabi
@@ -102,6 +133,7 @@ jobs:
         run: cargo install --locked banc-host@0.0.7 --bin banc-probe-runner
 
       - name: Build firmware before acquiring the rig
+        if: needs.authorize.outputs.artifact == '0'
         run: hil-test/ci/build-firmware.sh "${{ matrix.region }}"
         env:
           CARGO_TARGET_DIR: /tmp/hil-target
@@ -153,3 +185,23 @@ jobs:
           name: hil-${{ matrix.region }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/banc-artifacts
           if-no-files-found: warn
+
+  report:
+    needs: [authorize, paired-scenarios]
+    if: >-
+      always() && needs.authorize.outputs.revision != '' &&
+      (github.event_name == 'workflow_run' || (github.event_name == 'issue_comment' && github.run_attempt == 1))
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Report the hardware verdict on the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.authorize.outputs.revision }}
+          RESULT: ${{ needs.paired-scenarios.result }}
+        run: |
+          case "$RESULT" in success|failure) ;; *) RESULT=error ;; esac
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$REVISION" \
+            -f context='HIL bench' -f state="$RESULT" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
