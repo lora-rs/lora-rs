@@ -3,6 +3,7 @@
 use super::mod_params::{PacketParams, RadioError};
 use super::mod_traits::RadioKind;
 use super::{DelayNs, LoRa, RxMode};
+use lora_modulation::Modulation;
 
 use lorawan_device::async_device::{
     RxWindowTiming, Timings,
@@ -89,9 +90,9 @@ where
     }
 
     fn get_rx_window_timing(&self, rf: &lorawan_device::async_device::radio::RfConfig) -> RxWindowTiming {
-        let bb = match rf.modulation.lora() {
-            Some(bb) => bb,
-            None => unimplemented!("non-LoRa receive window timing"),
+        let bb = match rf.modulation {
+            Modulation::LoRa(bb) => bb,
+            _ => unimplemented!("non-LoRa receive window timing"),
         };
         compute_rx_window_timing(
             bb.symbol_duration_us(),
@@ -123,9 +124,9 @@ impl From<RadioError> for Error {
 fn lora_modulation(
     rf: &lorawan_device::async_device::radio::RfConfig,
 ) -> Result<&lora_modulation::BaseBandModulationParams, Error> {
-    match rf.modulation.lora() {
-        Some(bb) => Ok(bb),
-        None => Err(Error::UnsupportedModulation),
+    match &rf.modulation {
+        Modulation::LoRa(bb) => Ok(bb),
+        _ => Err(Error::UnsupportedModulation),
     }
 }
 
