@@ -493,3 +493,22 @@ async fn class_c_send_after_a_join_timeout_does_not_repeat_to_the_completion_bou
     let count = r.uplinks().len();
     assert_eq!(count, 1, "one application uplink went on air {count} times");
 }
+
+#[tokio::test]
+async fn class_c_join_completion_propagates_radio_errors() {
+    let (radio, timer, mut device) = util::setup();
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    // Accept the join, then fail RX1 of the first completion uplink.
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept()).phy_error(2, "SPI error")).await;
+    assert!(
+        matches!(r.response(), Err(crate::async_device::Error::Radio("SPI error"))),
+        "{:?}",
+        r.response()
+    );
+
+    // The failed completion must release its repetition bound.
+    let r = net.exchange(&[1], 3, false, ExchangeAction::none()).await;
+    assert_eq!(r.uplinks().len(), 1);
+}

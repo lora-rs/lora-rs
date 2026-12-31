@@ -57,7 +57,7 @@ use self::radio::RxStatus;
 
 /// A join request just charged the band, so the first completion uplink
 /// may be refused. join() waits each refusal out up to this bound, then
-/// reports JoinTimeout.
+/// returns the remaining duty-cycle backoff.
 #[cfg(feature = "class-c")]
 const BACKOFF_RETRIES: u8 = 3;
 
@@ -567,8 +567,11 @@ where
     /// A Class C enabled device completes its join automatically: its
     /// uplinks repeat until the network's first downlink arrives. When no
     /// downlink arrives within the repetition bound, join() returns
-    /// `JoinResponse::JoinTimeout`. Although the
-    /// session stays usable, the application should start a new join.
+    /// `JoinResponse::JoinTimeout`. Although the session stays usable, the
+    /// application should start a new join. If duty-cycle limits still block
+    /// the first completion uplink after three waits, join() returns
+    /// `JoinResponse::DutyCycleBackoff` with the remaining wait. MAC and
+    /// radio failures propagate to the caller.
     pub async fn join(&mut self, join_mode: &JoinMode) -> Result<JoinResponse, Error<R::PhyError>> {
         match join_mode {
             JoinMode::OTAA { deveui, appeui, appkey } => {
@@ -610,11 +613,9 @@ where
                         // A Class C device completes its join with confirmed
                         // uplinks until the network's first downlink.
                         self.mac.begin_class_c_join_completion();
-                        let completed = self.send_join_completion_uplink().await;
+                        let result = self.send_join_completion_uplink().await;
                         self.mac.end_class_c_join_completion();
-                        if !completed {
-                            return Ok(JoinResponse::JoinTimeout);
-                        }
+                        return result;
                     }
                 }
                 Ok(response.into())
@@ -708,11 +709,10 @@ where
     /// until the network's first downlink arrives or the join-completion
     /// bound runs out.
     ///
-    /// Returns whether the network's first downlink ended the completion.
     /// A join request just charged the band, so the first attempt may be
     /// refused. join() waits each refusal out, up to the backoff bound.
     #[cfg(feature = "class-c")]
-    async fn send_join_completion_uplink(&mut self) -> bool {
+    async fn send_join_completion_uplink(&mut self) -> Result<JoinResponse, Error<R::PhyError>> {
         let empty = SendData { data: &[], fport: 0, confirmed: true };
         let mut backoffs = 0;
         let (tx_config, rx_windows) = loop {
@@ -726,25 +726,23 @@ where
                 Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
                     if backoffs >= BACKOFF_RETRIES {
                         debug!("Class C join completion uplink deferred: the band is still full");
-                        return false;
+                        return Ok(JoinResponse::DutyCycleBackoff(remaining_ms));
                     }
                     backoffs += 1;
                     debug!("Class C join completion uplink: waiting {} ms", remaining_ms);
                     self.timer.delay_ms(u64::from(remaining_ms)).await;
                 }
-                Err(error) => {
-                    debug!("Class C join completion uplink not prepared: {:?}", error);
-                    return false;
-                }
+                Err(error) => return Err(error.into()),
             }
         };
         self.retransmit_buffer.clear();
         self.retransmit_buffer.extend_from_slice(self.radio_buffer.as_ref_for_read()).unwrap();
-        if self.run_uplink_cycle(tx_config, rx_windows, None).await.is_err() {
-            debug!("Class C join completion uplink failed");
+        self.run_uplink_cycle(tx_config, rx_windows, None).await?;
+        if self.mac.class_c_join_pending() {
+            Ok(JoinResponse::JoinTimeout)
+        } else {
+            Ok(JoinResponse::JoinSuccess)
         }
-        // Network responded: Class C join completed.
-        !self.mac.class_c_join_pending()
     }
 
     /// Send a pending staged answer or immediate ack as a forced uplink,
