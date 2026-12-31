@@ -61,6 +61,22 @@ use self::radio::RxStatus;
 #[cfg(feature = "class-c")]
 const BACKOFF_RETRIES: u8 = 3;
 
+/// Borrow the whole device so the completion future can use it. Dropping
+/// the future releases the scheduler's repetition bound and band reserve,
+/// while the session still requires confirmation until the first downlink.
+#[cfg(feature = "class-c")]
+struct CompletionGuard<'a, T> {
+    device: &'a mut T,
+    finish: fn(&mut T),
+}
+
+#[cfg(feature = "class-c")]
+impl<T> Drop for CompletionGuard<'_, T> {
+    fn drop(&mut self) {
+        (self.finish)(self.device);
+    }
+}
+
 /// Type representing a LoRaWAN capable device.
 ///
 /// A device is bound to the following types:
@@ -613,9 +629,11 @@ where
                         // A Class C device completes its join with confirmed
                         // uplinks until the network's first downlink.
                         self.mac.begin_class_c_join_completion();
-                        let result = self.send_join_completion_uplink().await;
-                        self.mac.end_class_c_join_completion();
-                        return result;
+                        let guard = CompletionGuard {
+                            device: self,
+                            finish: |d| d.mac.end_class_c_join_completion(),
+                        };
+                        return guard.device.send_join_completion_uplink().await;
                     }
                 }
                 Ok(response.into())

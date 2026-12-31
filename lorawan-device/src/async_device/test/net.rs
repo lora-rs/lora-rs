@@ -858,6 +858,35 @@ mod tests {
         net.exchange(&[1, 2, 3], 3, false, action).await;
     }
 
+    #[cfg(feature = "class-c")]
+    #[tokio::test]
+    async fn cancelling_class_c_join_releases_the_completion_bound() {
+        let (radio, timer, mut device) = util::setup();
+        device.enable_class_c();
+        let mut buf = [0; 256];
+        let len = Pkt::join_accept().build(&mut buf, 0, &SessionKeys::of(&device));
+        let credentials = get_otaa_credentials();
+
+        // Drop join() once the first completion uplink is waiting for RX1.
+        tokio::select! {
+            result = device.join(&credentials) => panic!("join ended early: {result:?}"),
+            _ = tokio::time::sleep(STUCK) => panic!("completion never reached RX1"),
+            _ = async {
+                timer.wait_armed(1).await;
+                timer.fire_most_recent().await;
+                radio.handle_frame(buf[..len].to_vec()).await;
+                timer.wait_armed(2).await;
+            } => {}
+        }
+        assert_eq!(radio.take_uplinks().await.len(), 2);
+
+        // Confirmation is still required, but the application gets its own NbTrans.
+        let mut net = Net::new(radio, timer, device).await;
+        let r = net.exchange(&[1], 3, false, ExchangeAction::none()).await;
+        r.expect_no_ack();
+        assert_eq!(r.uplinks().len(), 1);
+    }
+
     #[tokio::test]
     async fn join_resets_the_downlink_counter() {
         let (radio, timer, device) = util::setup();
