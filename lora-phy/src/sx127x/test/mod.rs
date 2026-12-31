@@ -177,6 +177,20 @@ fn test_all_modulation_params_for_ldro() {
     }
 }
 
+/// At SF6 the sx127x keeps the framing of SF7 to SF12 (datasheet section
+/// 4.1.1.7): 44.25 symbols of 512 us here, where an sx126x takes 41.25.
+#[test]
+fn time_on_air_sf6_uses_the_legacy_framing() {
+    let radio = get_sx1276();
+    let mdltn_params = radio
+        .create_modulation_params(SpreadingFactor::_6, Bandwidth::_125KHz, CodingRate::_4_5, 868_100_000)
+        .unwrap();
+    let pkt_params = radio
+        .create_packet_params(12, true, 0, true, false, &mdltn_params)
+        .unwrap();
+    assert_eq!(radio.time_on_air_us(&mdltn_params, &pkt_params, 10), 22_656);
+}
+
 #[tokio::test]
 async fn test_set_packet_params() {
     // IQ registers are excluded here on the C side: the reference driver

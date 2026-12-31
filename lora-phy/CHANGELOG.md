@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## Unreleased
 
+- Add `LoRa::time_on_air_us`, the time on air of a packet as the chip in use transmits it (the SX127x frames SF6 differently from the SX126x and the LR11xx)
+- Breaking: `RadioKind` gains the required method `time_on_air_us`
+- `BaseBandModulationParams::from(ModulationParams)` keeps the `low_data_rate_optimize` value of the parameters instead of deriving it again from the (SF, BW) table; also implemented for `&ModulationParams`
 - Breaking: lorawan-radio: `PhyRxTx::tx` returns `Result<(), _>`, following lorawan-device
 - lorawan-radio: Add `RadioKind::MODULATION_SUPPORT` (LoRa only on every chip for now), passed on to the LoRaWAN stack
 - Breaking: lorawan-radio: `lorawan_radio::Error` gains `UnsupportedModulation`, returned for an FSK or LR-FHSS configuration

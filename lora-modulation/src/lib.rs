@@ -101,6 +101,48 @@ impl CodingRate {
     }
 }
 
+/// How a packet is framed at SF6.
+///
+/// Two generations of transceivers both call a spreading factor "SF6", but
+/// frame the packet differently and cannot receive each other. SF5 only exists
+/// with the [`Sf6Framing::FineSync`] rules, and SF7 to SF12 are the same
+/// everywhere, so this only matters at SF6.
+#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sf6Framing {
+    /// The rules of SF7 to SF12, as the SX127x transmits it (datasheet
+    /// section 4.1.1.7).
+    Legacy,
+    /// The rules of SF5: a sync word that is 2 symbols longer, and 8 more bits
+    /// in the first 8 symbols. This is what the SX126x and the LR11xx transmit.
+    FineSync,
+}
+
+/// The packet settings that, with the modulation and the payload length, set
+/// the time on air.
+#[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PacketFormat {
+    /// Number of preamble symbols, without the sync word.
+    pub preamble: u16,
+    /// Whether the packet carries an explicit header.
+    pub explicit_header: bool,
+    /// Whether the payload is followed by a CRC.
+    pub crc: bool,
+    /// Framing used at SF6.
+    pub sf6: Sf6Framing,
+}
+
+impl PacketFormat {
+    /// A LoRaWAN uplink: 8 preamble symbols, explicit header, CRC on.
+    ///
+    /// LoRaWAN does not use SF6 or below, so the framing choice has no effect.
+    pub const LORAWAN_UPLINK: Self =
+        Self { preamble: 8, explicit_header: true, crc: true, sf6: Sf6Framing::FineSync };
+}
+
 /// LoRa modulation parameters barring frequency
 #[cfg_attr(feature = "defmt-03", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -175,51 +217,55 @@ impl BaseBandModulationParams {
         (self.t_sym_us * symbols) / 1_000
     }
 
-    /// Calculates time on air for a given payload and modulation parameters.
-    /// If `preamble` is None, the whole preamble including syncword is excluded from calculation.
+    /// Time on air of a packet with a payload of `len` bytes, in microseconds.
     ///
-    /// Assumes that the payload CRC is on. This is the formula of Semtech's
-    /// reference drivers (`sx126x_get_lora_time_on_air_numerator` in SWL2001).
-    pub const fn time_on_air_us(
-        &self,
-        preamble: Option<u8>,
-        explicit_header: bool,
-        len: u8,
-    ) -> u32 {
+    /// This is the formula of Semtech's reference drivers in SWL2001
+    /// (`lr11xx_radio_get_lora_time_on_air_numerator`), with the SX127x
+    /// datasheet's rules at SF6 for [`Sf6Framing::Legacy`].
+    pub const fn time_on_air_us(&self, packet: &PacketFormat, len: u8) -> u64 {
         let sf = self.sf.factor() as i32;
-        let t_sym_us = self.t_sym_us;
-        let cr = self.cr.denom();
+        let cr = self.cr.denom() as u64;
 
-        let header_bits = if explicit_header {
+        let fine_sync = matches!(
+            (self.sf, packet.sf6),
+            (SpreadingFactor::_5, _) | (SpreadingFactor::_6, Sf6Framing::FineSync)
+        );
+        let header_bits = if packet.explicit_header {
             20
         } else {
             0
         };
-        let bits = 8 * len as i32 + 16 - 4 * sf + header_bits;
-
-        // SF5 and SF6 have a sync word that is 2 symbols longer, fit 8 more bits into
-        // the first 8 symbols, and don't use LDRO.
-        let (bits, bits_per_block, sync_quarter_symb) = if sf <= 6 {
-            (bits, 4 * sf, 25)
-        } else if self.ldro {
-            (bits + 8, 4 * (sf - 2), 17)
+        let crc_bits = if packet.crc {
+            16
         } else {
-            (bits + 8, 4 * sf, 17)
+            0
+        };
+        let bits = 8 * len as i32 + crc_bits - 4 * sf + header_bits;
+
+        // Fine sync makes the sync word 2 symbols longer and fits 8 more bits
+        // into the first 8 symbols.
+        let (bits, sync_quarter_symb) = if fine_sync {
+            (bits, 25)
+        } else {
+            (bits + 8, 17)
+        };
+        // LDRO leaves 2 bits less per symbol, at every spreading factor.
+        let bits_per_block = if self.ldro {
+            4 * (sf - 2)
+        } else {
+            4 * sf
         };
         // Short payloads fit into the first 8 symbols, `bits` is not positive then.
         let blocks = if bits > 0 {
-            (bits as u32).div_ceil(bits_per_block as u32)
+            (bits as u64).div_ceil(bits_per_block as u64)
         } else {
             0
         };
         let payload_symb_nb = 8 + blocks * cr;
 
-        match preamble {
-            None => t_sym_us * payload_symb_nb,
-            Some(preamble) => {
-                (4 * preamble as u32 + sync_quarter_symb + 4 * payload_symb_nb) * t_sym_us / 4
-            }
-        }
+        (4 * packet.preamble as u64 + sync_quarter_symb + 4 * payload_symb_nb)
+            * self.t_sym_us as u64
+            / 4
     }
 }
 
@@ -252,13 +298,14 @@ impl Modulation {
     /// Time on air of a LoRaWAN frame with the given MAC payload length, in
     /// microseconds.
     ///
-    /// LoRa uses an 8-symbol preamble and an explicit header, per the
-    /// LoRaWAN frame structure.
+    /// LoRa uses [`PacketFormat::LORAWAN_UPLINK`].
     ///
     /// TODO: FSK and LR-FHSS (RP002-1.0.3 Table 110 and Figure 6)
     pub fn time_on_air_us(&self, mac_payload_len: u8) -> u64 {
         match self {
-            Modulation::LoRa(bb) => bb.time_on_air_us(Some(8), true, mac_payload_len) as u64,
+            Modulation::LoRa(bb) => {
+                bb.time_on_air_us(&PacketFormat::LORAWAN_UPLINK, mac_payload_len)
+            }
             Modulation::Fsk => unimplemented!("FSK time on air"),
             Modulation::LrFhss(_) => unimplemented!("LR-FHSS time on air"),
         }
@@ -296,9 +343,17 @@ mod tests {
     const SF12BW125: BaseBandModulationParams =
         BaseBandModulationParams::new(SpreadingFactor::_12, Bandwidth::_125KHz, CodingRate::_4_5);
 
-    fn lorawan_airtime_us(params: &BaseBandModulationParams, app_payload_length: u8) -> u32 {
-        params.time_on_air_us(Some(8), true, LORAWAN_OVERHEAD + app_payload_length)
+    fn lorawan_airtime_us(params: &BaseBandModulationParams, app_payload_length: u8) -> u64 {
+        params.time_on_air_us(&PacketFormat::LORAWAN_UPLINK, LORAWAN_OVERHEAD + app_payload_length)
     }
+
+    /// Explicit header, CRC on, SX126x and LR11xx framing at SF6.
+    const fn preamble(preamble: u16) -> PacketFormat {
+        PacketFormat { preamble, ..PacketFormat::LORAWAN_UPLINK }
+    }
+
+    const IMPLICIT: PacketFormat =
+        PacketFormat { explicit_header: false, ..PacketFormat::LORAWAN_UPLINK };
 
     #[test]
     fn modulation_time_on_air_matches_the_lora_frame() {
@@ -325,13 +380,6 @@ mod tests {
     // * https://www.thethingsnetwork.org/airtime-calculator
     // * https://avbentem.github.io/airtime-calculator/ttn/
 
-    #[test]
-    fn time_on_air_for_short_messages() {
-        assert_eq!(832, SF5BW500.time_on_air_us(None, true, 0));
-        assert_eq!(6656, SF7BW250.time_on_air_us(None, true, 0));
-        assert_eq!(13312, SF7BW125.time_on_air_us(None, true, 0));
-    }
-
     // The expected values of the next two tests come from
     // `sx126x_get_lora_time_on_air_numerator` in SWL2001.
 
@@ -339,11 +387,11 @@ mod tests {
     fn time_on_air_of_payloads_within_the_first_8_symbols() {
         // preamble + sync word + 8 symbols, without any further block
         let min = 663_552;
-        assert_eq!(min, SF12BW125.time_on_air_us(Some(8), true, 0));
-        assert_eq!(min, SF12BW125.time_on_air_us(Some(8), false, 3));
-        assert_eq!(min + 5 * 32_768, SF12BW125.time_on_air_us(Some(8), true, 1));
-        assert_eq!(min + 5 * 32_768, SF12BW125.time_on_air_us(Some(8), false, 4));
-        assert_eq!(min / 2, SF11BW125.time_on_air_us(Some(8), true, 0));
+        assert_eq!(min, SF12BW125.time_on_air_us(&preamble(8), 0));
+        assert_eq!(min, SF12BW125.time_on_air_us(&IMPLICIT, 3));
+        assert_eq!(min + 5 * 32_768, SF12BW125.time_on_air_us(&preamble(8), 1));
+        assert_eq!(min + 5 * 32_768, SF12BW125.time_on_air_us(&IMPLICIT, 4));
+        assert_eq!(min / 2, SF11BW125.time_on_air_us(&preamble(8), 0));
     }
 
     #[test]
@@ -353,8 +401,74 @@ mod tests {
             Bandwidth::_500KHz,
             CodingRate::_4_5,
         );
-        assert_eq!(5_200, SF5BW500.time_on_air_us(Some(12), true, 25));
-        assert_eq!(9_120, sf6bw500.time_on_air_us(Some(12), true, 25));
+        assert_eq!(5_200, SF5BW500.time_on_air_us(&preamble(12), 25));
+        assert_eq!(9_120, sf6bw500.time_on_air_us(&preamble(12), 25));
+    }
+
+    /// SF5 and SF6 with LDRO, which the narrow bandwidths turn on. The values
+    /// are those of `lr11xx_radio_get_lora_time_on_air_numerator` in SWL2001,
+    /// and what an SX126x and an LR1110 take to transmit these packets.
+    #[test]
+    fn time_on_air_sf5_sf6_with_ldro() {
+        let sf5bw31 =
+            BaseBandModulationParams::new(SpreadingFactor::_5, Bandwidth::_31KHz, CodingRate::_4_5);
+        let sf6bw31 =
+            BaseBandModulationParams::new(SpreadingFactor::_6, Bandwidth::_31KHz, CodingRate::_4_5);
+        assert!(sf5bw31.ldro && sf6bw31.ldro);
+        // 66.25, 201.25 and 701.25 symbols of 1024 us
+        assert_eq!(67_840, sf5bw31.time_on_air_us(&preamble(12), 10));
+        assert_eq!(206_080, sf5bw31.time_on_air_us(&preamble(12), 50));
+        assert_eq!(718_080, sf5bw31.time_on_air_us(&preamble(12), 200));
+        // 56.25, 156.25 and 531.25 symbols of 2048 us
+        assert_eq!(115_200, sf6bw31.time_on_air_us(&preamble(12), 10));
+        assert_eq!(320_000, sf6bw31.time_on_air_us(&preamble(12), 50));
+        assert_eq!(1_088_000, sf6bw31.time_on_air_us(&preamble(12), 200));
+    }
+
+    /// The SX127x keeps the rules of SF7 to SF12 at SF6. The values follow its
+    /// datasheet (section 4.1.1.7) and match what an SX1276 takes to transmit
+    /// these packets; it only sends SF6 with an implicit header.
+    #[test]
+    fn time_on_air_sf6_legacy_framing() {
+        let sf6bw125 = BaseBandModulationParams::new(
+            SpreadingFactor::_6,
+            Bandwidth::_125KHz,
+            CodingRate::_4_5,
+        );
+        let legacy = PacketFormat { sf6: Sf6Framing::Legacy, ..IMPLICIT };
+        let legacy = PacketFormat { preamble: 12, ..legacy };
+        let fine_sync = PacketFormat { sf6: Sf6Framing::FineSync, ..legacy };
+        // 12 + 4.25 + 8 + 5 * ceil((80 + 16 - 24 + 8) / 24) = 44.25 symbols of 512 us
+        assert_eq!(22_656, sf6bw125.time_on_air_us(&legacy, 10));
+        // 12 + 6.25 + 8 + 5 * ceil((80 + 16 - 24) / 24) = 41.25 symbols
+        assert_eq!(21_120, sf6bw125.time_on_air_us(&fine_sync, 10));
+
+        // the framing choice is ignored at the other spreading factors
+        for params in [SF5BW500, SF7BW125, SF12BW125] {
+            assert_eq!(
+                params.time_on_air_us(&legacy, 10),
+                params.time_on_air_us(&fine_sync, 10),
+                "{:?}",
+                params.sf
+            );
+        }
+    }
+
+    #[test]
+    fn time_on_air_without_crc() {
+        let no_crc = PacketFormat { crc: false, ..PacketFormat::LORAWAN_UPLINK };
+        // 16 bits less: 8 + 4.25 + 8 + 5 * ceil((8 * 38 - 28 + 8 + 20) / 28) = 75.25
+        // symbols of 1024 us, against 80.25 with the CRC
+        assert_eq!(77_056, SF7BW125.time_on_air_us(&no_crc, 38));
+        assert_eq!(82_176, SF7BW125.time_on_air_us(&PacketFormat::LORAWAN_UPLINK, 38));
+    }
+
+    #[test]
+    fn time_on_air_does_not_overflow() {
+        let sf12bw7 =
+            BaseBandModulationParams::new(SpreadingFactor::_12, Bandwidth::_7KHz, CodingRate::_4_8);
+        // (65535 + 4.25 + 8 + 8 * 51) symbols of 524_455 us, more than a u32 holds
+        assert_eq!(34_590_560_638, sf12bw7.time_on_air_us(&preamble(u16::MAX), 255));
     }
 
     #[test]

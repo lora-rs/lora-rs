@@ -139,6 +139,20 @@ async fn test_set_lora_mod_params_ldro() {
     }
 }
 
+/// At SF6 the lr1110 uses the framing of SF5: 41.25 symbols of 512 us here,
+/// where an sx127x takes 44.25.
+#[test]
+fn time_on_air_sf6_uses_the_fine_sync_framing() {
+    let radio = get_lr1110();
+    let mdltn_params = radio
+        .create_modulation_params(SpreadingFactor::_6, Bandwidth::_125KHz, CodingRate::_4_5, 868_100_000)
+        .unwrap();
+    let pkt_params = radio
+        .create_packet_params(12, true, 0, true, false, &mdltn_params)
+        .unwrap();
+    assert_eq!(radio.time_on_air_us(&mdltn_params, &pkt_params, 10), 21_120);
+}
+
 #[test]
 fn test_all_modulation_params_for_ldro() {
     // LDRO per (SF and BW), Semtech ral_compute_lora_ldro table (BW 7.8 kHz is not supported on LR1110)

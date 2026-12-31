@@ -1,5 +1,5 @@
-use lora_modulation::BaseBandModulationParams;
 pub use lora_modulation::{Bandwidth, CodingRate, SpreadingFactor};
+use lora_modulation::{BaseBandModulationParams, PacketFormat, Sf6Framing};
 
 /// Errors types reported during LoRa physical layer processing
 #[allow(clippy::upper_case_acronyms)]
@@ -161,9 +161,17 @@ pub struct ModulationParams {
     pub frequency_in_hz: u32,
 }
 
+impl From<&ModulationParams> for BaseBandModulationParams {
+    fn from(value: &ModulationParams) -> Self {
+        let mut params = Self::new(value.spreading_factor, value.bandwidth, value.coding_rate);
+        params.ldro = value.low_data_rate_optimize != 0;
+        params
+    }
+}
+
 impl From<ModulationParams> for BaseBandModulationParams {
     fn from(value: ModulationParams) -> Self {
-        Self::new(value.spreading_factor, value.bandwidth, value.coding_rate)
+        Self::from(&value)
     }
 }
 
@@ -183,6 +191,19 @@ pub struct PacketParams {
 }
 
 impl PacketParams {
+    /// Time on air of a packet with these settings and a payload of
+    /// `payload_length` bytes, in microseconds, for a chip that frames SF6 as
+    /// `sf6`.
+    pub(crate) fn time_on_air_us(&self, mdltn_params: &ModulationParams, payload_length: u8, sf6: Sf6Framing) -> u64 {
+        let format = PacketFormat {
+            preamble: self.preamble_length,
+            explicit_header: !self.implicit_header,
+            crc: self.crc_on,
+            sf6,
+        };
+        BaseBandModulationParams::from(mdltn_params).time_on_air_us(&format, payload_length)
+    }
+
     pub(crate) fn set_payload_length(&mut self, payload_length: usize) -> Result<(), RadioError> {
         if payload_length > 255 {
             return Err(RadioError::PayloadSizeUnexpected(payload_length));
@@ -222,6 +243,36 @@ pub(crate) fn sync_word_to_legacy(sync_word: u16) -> Result<u8, RadioError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn packet(mdltn_params: &ModulationParams, crc_on: bool) -> u64 {
+        let pkt_params = PacketParams {
+            preamble_length: 8,
+            implicit_header: false,
+            // only the length passed to `time_on_air_us` counts
+            payload_length: 0,
+            crc_on,
+            iq_inverted: false,
+        };
+        pkt_params.time_on_air_us(mdltn_params, 38, Sf6Framing::FineSync)
+    }
+
+    #[test]
+    fn time_on_air_follows_the_packet_and_modulation_params() {
+        let mut mdltn_params = ModulationParams {
+            spreading_factor: SpreadingFactor::_7,
+            bandwidth: Bandwidth::_125KHz,
+            coding_rate: CodingRate::_4_5,
+            low_data_rate_optimize: 0,
+            frequency_in_hz: 868_100_000,
+        };
+        // a LoRaWAN uplink with a 25 byte payload: 80.25 symbols of 1024 us
+        assert_eq!(packet(&mdltn_params, true), 82_176);
+        // 5 symbols less without the CRC
+        assert_eq!(packet(&mdltn_params, false), 77_056);
+        // LDRO as set in the parameters, not as the (SF, BW) table has it
+        mdltn_params.low_data_rate_optimize = 1;
+        assert_eq!(packet(&mdltn_params, true), 102_656);
+    }
 
     #[test]
     fn test_sync_word_legacy_mapping() {

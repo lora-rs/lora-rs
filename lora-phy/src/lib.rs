@@ -149,6 +149,20 @@ where
         )
     }
 
+    /// Time on air of a packet with a payload of `payload_length` bytes, in
+    /// microseconds, as this chip transmits it.
+    ///
+    /// The chips agree from SF7 to SF12. At SF6 the SX127x frames the packet
+    /// differently from the SX126x and the LR11xx.
+    pub fn time_on_air_us(
+        &self,
+        mdltn_params: &ModulationParams,
+        pkt_params: &PacketParams,
+        payload_length: u8,
+    ) -> u64 {
+        self.radio_kind.time_on_air_us(mdltn_params, pkt_params, payload_length)
+    }
+
     /// Create packet parameters for a receive operation on a communication channel
     pub fn create_rx_packet_params(
         &mut self,
