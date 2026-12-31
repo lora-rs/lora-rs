@@ -51,3 +51,7 @@ harness = false
 [[test]]
 name = "scenarios_wio"
 harness = false
+
+[[test]]
+name = "scenarios_lr2021"
+harness = false

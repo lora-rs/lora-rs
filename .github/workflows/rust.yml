@@ -32,7 +32,7 @@ jobs:
         run: |
           cargo test --locked --lib
           cargo test --locked --tests --no-run
-      - name: Build all six firmware configurations
+      - name: Build the six ARM firmware configurations
         run: hil-test/ci/build-firmware.sh
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/hil-firmware
@@ -43,6 +43,28 @@ jobs:
           name: hil-firmware-${{ github.event.number }}-${{ github.event.pull_request.head.sha }}
           overwrite: true
           path: ${{ runner.temp }}/images/
+          if-no-files-found: error
+          retention-days: 7
+
+  hil-xtensa:
+    name: Build Wio-LR2021 firmware
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: hil-test/ci/build-lr2021.sh
+        env:
+          HIL_EXPORT: ${{ runner.temp }}/xtensa-images
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: hil-xtensa-${{ github.event.number }}-${{ github.event.pull_request.head.sha }}
+          overwrite: true
+          path: ${{ runner.temp }}/xtensa-images/
           if-no-files-found: error
           retention-days: 7
 

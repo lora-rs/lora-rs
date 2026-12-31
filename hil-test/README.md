@@ -15,8 +15,9 @@ Each radio scenario requires two independent verdicts.
   bench gateway's packet forwarder over Semtech UDP, decides how to answer
   each uplink, and checks what it saw on the air.
 
-The flash round trip runs entirely on the device. The other persistence
-tests keep the network fixture and rig lock across both boots.
+The LR2021 radio smoke test and the flash round trip run entirely on the
+device. The other persistence tests keep the network fixture and rig lock
+across both boots.
 
 For negative joins, a gateway acknowledgment confirms the gateway accepted
 the downlink for transmission. The device reports whether it joined.
@@ -42,11 +43,17 @@ Which board sits on which probe comes from a rig config file named by
 | NUCLEO-L476RG + LR1110MB1DxS | STM32L476 | LR1110 | `lr1110` | US915 | `scenarios_lr1110` | join |
 | Wio-E5 mini | STM32WLE5 | SX1262 (in the SoC) | `sx126x` | EU868 | `scenarios_e5` | join, channel plan |
 | Wio Tracker L1 | nRF52840 | SX1262 | `sx126x` | EU868 | `scenarios_wio` | join, channel plan |
+| Wio-LR2021 Dev Kit | ESP32-S3 | LR2021 | `lr202x` | EU868 | `scenarios_lr2021` | radio smoke, join, channel plan |
 
 Both benches use an SX1302 concentrator as the gateway. The US915 one
 listens on sub-band 2.
 
 ## Scenarios
+
+**Radio smoke** (Wio-LR2021 only)
+
+`radio_smoke` initializes the LR2021, performs channel activity detection
+after warm and cold sleep, and reads RSSI without transmitting.
 
 **Join** (5):
 
@@ -85,6 +92,7 @@ listens on sub-band 2.
 | `tests-hil-fw-l072` | Firmware for the B-L072Z-LRWAN1. |
 | `tests-hil-fw-lr1110` | Firmware for the NUCLEO-L476RG with the LR1110 shield. |
 | `tests-hil-fw-wio` | Firmware for the Wio Tracker L1. See its [README](tests-hil-fw-wio/README.md). |
+| `tests-hil-fw-lr2021` | [Wio-LR2021 firmware and Xtensa build instructions](tests-hil-fw-lr2021/README.md). |
 
 ## Following a test
 
@@ -132,10 +140,11 @@ is on the board.
 
 ## Running hardware in CI
 
-The Rust workflow tests the host fixture and builds six firmware images on
-every PR without rig credentials. After it passes, `HIL bench` runs both
-regions automatically if the PR author and the actor who triggered CI both
-have write access to this repository. This includes personal forks.
+The Rust workflow tests the host fixture and builds six ARM images and one
+ESP32-S3 image on every PR without rig credentials. After it passes, `HIL
+bench` runs both regions automatically if the PR author and the actor who
+triggered CI both have write access to this repository. This includes
+personal forks.
 
 For other PRs, anyone with write access can review the firmware and build
 changes, wait for green CI, then post **`/hil`** as a new PR comment.
@@ -144,11 +153,12 @@ build has expired after seven days, rerun all software jobs first.
 
 Only the `main` branch can use the `hil-rig` GitHub environment. The
 workflow on `main` checks permissions and pins the tested commit. For
-forks and comment requests it takes only the six ARM images from the
-matching build. Host tests, scripts and rig configs come from `main`, so
-fork changes to those files get software checks only. Automatic runs on
-in-repository PRs use the author's pinned revision for both sides.
-Relevant pushes to `main` and manual dispatches on `main` also run HIL.
+forks and comment requests it takes the ARM and Xtensa firmware artifacts
+from the matching build. Only EU868 downloads the Xtensa artifact. Host
+tests, scripts and rig configs come from `main`, so fork changes to those
+files get software checks only. Automatic runs on in-repository PRs use
+the author's pinned revision for both sides. Relevant pushes to `main` and
+manual dispatches on `main` also run HIL.
 
 GitHub-hosted runners reach the benches over authenticated tunnels, one
 job per region. Look for the `HIL bench` commit status on the tested SHA.

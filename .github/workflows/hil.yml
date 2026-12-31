@@ -44,6 +44,7 @@ jobs:
       host: ${{ steps.check.outputs.host }}
       revision: ${{ steps.check.outputs.revision }}
       artifact: ${{ steps.check.outputs.artifact }}
+      xtensa: ${{ steps.check.outputs.xtensa }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,7 +87,7 @@ jobs:
             rig: lora-hil-eu
             rig_host: hil-rig-eu.louis.rodeo
             probe_host: hil-probe-eu.louis.rodeo
-            suites: scenarios_e5 scenarios_wio
+            suites: scenarios_e5 scenarios_wio scenarios_lr2021
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,11 +99,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ needs.authorize.outputs.artifact }}
+          XTENSA: ${{ needs.authorize.outputs.xtensa }}
           HIL_IMAGES: ${{ runner.temp }}/firmware
         run: |
           ulimit -f 204800
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > "$RUNNER_TEMP/images.zip"
-          python3 hil-test/ci/firmware.py "$RUNNER_TEMP/images.zip"
+          set -- "$RUNNER_TEMP/images.zip"
+          if [[ "${{ matrix.region }}" == EU868 ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$XTENSA/zip" > "$RUNNER_TEMP/xtensa.zip"
+            set -- "$@" "$RUNNER_TEMP/xtensa.zip"
+          fi
+          python3 hil-test/ci/firmware.py "$@"
           echo "HIL_IMAGES=$HIL_IMAGES" >> "$GITHUB_ENV"
 
       - name: Install Rust targets
@@ -134,9 +141,15 @@ jobs:
 
       - name: Build firmware before acquiring the rig
         if: needs.authorize.outputs.artifact == '0'
-        run: hil-test/ci/build-firmware.sh "${{ matrix.region }}"
+        run: |
+          hil-test/ci/build-firmware.sh "${{ matrix.region }}"
+          if [[ "${{ matrix.region }}" == EU868 ]]; then
+            hil-test/ci/build-lr2021.sh
+          fi
+          echo "HIL_IMAGES=$HIL_EXPORT" >> "$GITHUB_ENV"
         env:
           CARGO_TARGET_DIR: /tmp/hil-target
+          HIL_EXPORT: ${{ runner.temp }}/firmware
 
       - name: Verify cloudflared
         run: |

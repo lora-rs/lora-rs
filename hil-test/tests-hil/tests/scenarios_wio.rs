@@ -7,6 +7,8 @@ use lora_hil_device_steps::WIO_DEVEUI as DEVEUI;
 
 include!("common/eu868.rs");
 
+eu868_suite! {}
+
 fn device_suite() -> DeviceSuite {
     common::device_suite(
         "HIL_FW_CRATE_WIO",
