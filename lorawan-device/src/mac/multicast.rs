@@ -74,11 +74,13 @@ impl Multicast {
             return Response::NoUpdate;
         };
         let Some(fcnt) = next_multicast_fcnt_down(session, wire_fcnt) else {
+            debug!("Dropping multicast frame with replayed or out of range McFCnt {}.", wire_fcnt);
             return Response::NoUpdate;
         };
         let nwk_crypto = DefaultCrypto::new(session.mc_net_s_key().inner());
         let app_crypto = DefaultCrypto::new(session.mc_app_s_key().inner());
         if !encrypted_data.validate_mic(&nwk_crypto, fcnt) {
+            debug!("Dropping multicast frame with invalid MIC.");
             return Response::NoUpdate;
         }
         // The frame at maxMcFCnt is the last one of the session.

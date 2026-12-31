@@ -35,10 +35,9 @@ async fn oversized_payload_sf12_bw_125_eu868() {
     assert_eq!(data, [3, 7, 5, 7]);
 
     // Step 2: send uplink, TCL responds with an oversized payload in RX1.
-    // The LinkADRReq in step 1 set NbTrans to 2, so the oversized (invalid,
-    // therefore not acknowledging) downlink triggers a retransmission.
+    // RX2 must still open. Only after it times out does NbTrans cause a retry.
     let r = net.exchange(&[1, 2, 3], 2, false, ExchangeAction::rx1(oversized_payload())).await;
-    // We should skip this packet as it's oversized...
+    assert_eq!(r.windows(), 4);
     r.expect_rx_complete();
     assert_eq!(r.uplinks().len(), 2);
 
@@ -57,4 +56,11 @@ async fn oversized_payload_sf12_bw_125_eu868() {
     // RX1 is not on the RX2 frequency, RX2 is
     assert_ne!(r.rx_config(1).rf.frequency, 869525000);
     assert_eq!(r.rx_config(2).rf.frequency, 869525000);
+
+    // A valid RX2 following an oversized RX1 completes the first transmission.
+    let action = ExchangeAction::rx1(oversized_payload()).in_window(2, Pkt::app(1, &[1]));
+    let r = net.exchange(&[1], 1, false, action).await;
+    r.expect_downlink_received();
+    assert_eq!(r.uplinks().len(), 1);
+    assert_eq!(r.windows(), 2);
 }

@@ -169,7 +169,61 @@ impl Session {
     }
 }
 
+/// Common checks before choosing the unicast or multicast session. A rejected
+/// frame does not close a receive window. The device drives window timeouts.
+fn parse_downlink(bytes: &[u8], max_payload_len: u8) -> Option<EncryptedDataPayload<'_>> {
+    if bytes.len() > max_payload_len as usize + MHDR_LEN + MIC_LEN {
+        info!("Dropping oversized payload.");
+        return None;
+    }
+    let Ok(frame) = EncryptedDataPayload::parse(bytes) else {
+        debug!("Dropping frame that is not a data frame.");
+        return None;
+    };
+    if frame.is_uplink() {
+        debug!("Dropping uplink frame.");
+        return None;
+    }
+    // MAC commands cannot occupy both FOpts and a port-zero FRMPayload.
+    if frame.f_port() == Some(0) && !frame.fhdr().f_opts().is_empty() {
+        debug!("Dropping frame with MAC commands in both FOpts and the FPort 0 FRMPayload.");
+        return None;
+    }
+    Some(frame)
+}
+
+struct AcceptedDownlink<'a> {
+    fcnt: u32,
+    frame: DecryptedDataPayload<'a>,
+}
+
 impl Session {
+    /// Only the packet buffer can change during validation.
+    fn validate_unicast<'a>(
+        &self,
+        bytes: &'a mut [u8],
+        addr: DevAddr,
+        wire_fcnt: u16,
+    ) -> Option<AcceptedDownlink<'a>> {
+        if addr != self.devaddr {
+            debug!("Dropping frame for another DevAddr.");
+            return None;
+        }
+        let Some(fcnt) = next_fcnt_down(self.fcnt_down, wire_fcnt) else {
+            debug!("Dropping frame with replayed or out of range FCntDown {}.", wire_fcnt);
+            return None;
+        };
+        let nwk = DefaultCrypto::new(self.nwkskey.inner());
+        let app = DefaultCrypto::new(self.appskey.inner());
+        let Ok(frame) =
+            DecryptedDataPayload::check_mic_and_decrypt_in_place(bytes, &nwk, Some(&app), fcnt)
+        else {
+            debug!("Dropping frame with invalid MIC.");
+            return None;
+        };
+        Some(AcceptedDownlink { fcnt, frame })
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_rx<const N: usize, const D: usize>(
         &mut self,
@@ -187,195 +241,170 @@ impl Session {
         support: ModulationSupport,
     ) -> Response {
         let bytes = rx.as_mut_for_read();
-        if let Ok(encrypted_data) = EncryptedDataPayload::parse(bytes) {
-            {
-                // Drop oversized packets which exceed the maximum allowed
-                // transmission time defined by PHY layer.
-                // Note that maximum defined size applies to MacPayload, but
-                // DataPayload includes MHDR and MIC.
-                let payload_len = encrypted_data.as_bytes().len();
-                if payload_len > max_payload_len as usize + MHDR_LEN + MIC_LEN {
-                    info!("Dropping oversized payload.");
-                    return self.rx2_complete(configuration, region, support);
-                }
-            }
+        let Some(frame) = parse_downlink(bytes, max_payload_len) else {
+            return Response::NoUpdate;
+        };
+        let header = frame.fhdr();
 
-            // MAC commands may not be in both FOpts and the FPort 0 FRMPayload.
-            // Drop these invalid frames without any processing.
-            if !encrypted_data.fhdr().f_opts().is_empty() && encrypted_data.f_port() == Some(0) {
-                debug!(
-                    "Dropping frame with MAC commands in both FOpts and the FPort 0 FRMPayload."
-                );
-                return Response::NoUpdate;
-            }
-
-            // If ignore_mac is false, we're dealing with Class A downlink and
-            // therefore can clear uplinks which need to be retained for acknowledgment
-            if !ignore_mac {
-                self.uplink.clear_mac_commands(false);
-            }
-
+        // Ports in the multicast range can also carry unicast traffic.
+        #[cfg(feature = "multicast")]
+        if frame.f_port().is_some_and(|port| multicast.is_in_range(port))
+            && multicast.matching_session(header.mc_addr()).is_some()
+        {
+            let response = multicast.handle_rx(dl, bytes);
             #[cfg(feature = "certification")]
-            {
-                // RxAppCnt counts applicative downlinks:
-                // - frames with FPort > 0
-                // - empty frames (no FPort, or FPort 0) with the FCtrl ACK bit set,
-                //   which the certification spec considers an applicative downlink
-                let ack = encrypted_data.fhdr().fctrl().ack();
-                let is_app_downlink = match encrypted_data.f_port() {
-                    Some(port) => port > 0 || (port == 0 && ack),
-                    None => ack,
-                };
-                if is_app_downlink {
-                    self.rx_app_cnt += 1;
-                }
+            if matches!(
+                response,
+                super::multicast::Response::DownlinkReceived { .. }
+                    | super::multicast::Response::SessionExpired { .. }
+            ) {
+                // The last accepted group frame reports SessionExpired.
+                self.rx_app_cnt = self.rx_app_cnt.wrapping_add(1);
             }
-            // A multicast frame is one to the address of a group of this device,
-            // on a port of the multicast range. Anything else on these ports
-            // takes the unicast path, so a device that is in no group (always
-            // the case for nb_device) is not affected by the multicast layer.
-            #[cfg(feature = "multicast")]
-            if let Some(port) = encrypted_data.f_port()
-                && multicast.is_in_range(port)
-                && multicast.matching_session(encrypted_data.fhdr().mc_addr()).is_some()
-            {
-                return multicast.handle_rx(dl, bytes).into();
-            }
-            let confirmed = encrypted_data.is_confirmed();
-            let Some(fcnt) = next_fcnt_down(self.fcnt_down, encrypted_data.fhdr().fcnt()) else {
-                return Response::NoUpdate;
-            };
-            let nwk_crypto = DefaultCrypto::new(self.nwkskey.inner());
-            let app_crypto = DefaultCrypto::new(self.appskey.inner());
-            if encrypted_data.validate_mic(&nwk_crypto, fcnt) {
-                self.fcnt_down = Some(fcnt);
-                // Any accepted downlink confirms connectivity for ADR.
-                self.adr_ack_cnt = 0;
-                // We can safely unwrap here because we already validated the MIC
-                let decrypted = DecryptedDataPayload::decrypt_in_place(
-                    bytes,
-                    Some(&nwk_crypto),
-                    Some(&app_crypto),
-                    fcnt,
-                )
-                .unwrap();
-
-                if !ignore_mac {
-                    // MAC commands may be in the FHDR or the FRMPayload
-                    self.handle_downlink_macs(
-                        configuration,
-                        region,
-                        parse_downlink_mac_commands(decrypted.fhdr().f_opts()),
-                        snr,
-                        handler,
-                        support,
-                        scheduler,
-                    );
-                    if let FrmPayload::MacCommands(mac_cmds) = decrypted.frm_payload() {
-                        self.handle_downlink_macs(
-                            configuration,
-                            region,
-                            parse_downlink_mac_commands(mac_cmds),
-                            snr,
-                            handler,
-                            support,
-                            scheduler,
-                        );
-                    }
-                }
-
-                if confirmed {
-                    // A downlink received in an RXC listen must be acknowledged
-                    // right away; the others wait for the next uplink.
-                    self.uplink.set_downlink_confirmation(ignore_mac);
-                }
-
-                return if self.fcnt_up_exhausted() && self.retransmissions == 0 {
-                    // The FCntUp counter is full and there's nothing pending,
-                    // just expire the session.
-                    Response::SessionExpired
-                } else {
-                    // An accepted downlink ends any retransmission cycle; the
-                    // in-flight uplink's FCntUp was already consumed when the
-                    // frame was prepared, so it is not consumed again here.
-                    self.retransmissions = 0;
-                    if let (Some(fport), FrmPayload::Data(data)) =
-                        (decrypted.f_port(), decrypted.frm_payload())
-                    {
-                        #[cfg(feature = "certification")]
-                        if certification.fport(fport) {
-                            use crate::mac::certification::Response::*;
-                            // The answer goes out as a regular uplink and carries
-                            // the MAC answers queued above in FOpts, so only
-                            // what the current DR leaves after the FHDR, FOpts
-                            // and FPort is available for it.
-                            let max_frm_payload_len = (configuration.max_uplink_payload_len(region)
-                                as usize)
-                                .saturating_sub(
-                                    FHDR_MIN_LEN + self.uplink.mac_commands().len() + FPORT_LEN,
-                                );
-                            match certification.handle_message(
-                                data,
-                                self.rx_app_cnt,
-                                max_frm_payload_len,
-                                handler.firmware_version(),
-                                &mut self.answers,
-                            ) {
-                                AdrBitChange(adr) => configuration.set_adr(adr),
-                                RegionalDutyCycleCtrl(enabled) => {
-                                    scheduler.set_duty_cycle_enforcement(enabled);
-                                }
-                                DutJoinReq => {
-                                    return Response::DeviceHandler(DeviceEvent::ResetMac);
-                                }
-                                DutResetReq => {
-                                    return Response::DeviceHandler(DeviceEvent::ResetDevice);
-                                }
-                                DutFPort224DisableReq => {
-                                    return Response::DeviceHandler(DeviceEvent::DisableFPort224);
-                                }
-                                LinkCheckReq => {
-                                    return Response::LinkCheckReq;
-                                }
-                                DeviceTimeReq => {
-                                    return Response::DeviceTimeReq;
-                                }
-                                TxFramesCtrlReq(ftype) => {
-                                    // None is a no-op, allowing network to trigger uplinks
-                                    if ftype.is_some() {
-                                        self.override_confirmed = ftype
-                                    }
-                                }
-                                SwitchClass(class) => {
-                                    debug!("SwitchClassReq: class {}", class);
-                                    return Response::DeviceHandler(DeviceEvent::SwitchClass(
-                                        class,
-                                    ));
-                                }
-                                CertificationAnswerSent => {
-                                    return Response::UplinkStaged;
-                                }
-                                NoUpdate => return Response::NoUpdate,
-                            }
-                        }
-                        // Without the McKEKey there is no remote setup, and the
-                        // port is an application port like any other.
-                        #[cfg(feature = "multicast")]
-                        if multicast.is_remote_setup_port(fport) && multicast.mc_k_e_key.is_some() {
-                            return multicast.handle_setup_message(data, &mut self.answers).into();
-                        }
-
-                        // heapless Vec from slice fails only if slice is too large.
-                        // A data FRM payload will never exceed 256 bytes.
-                        let data = Vec::from_slice(data).unwrap();
-                        // TODO: propagate error type when heapless vec is full?
-                        let _ = dl.push(Downlink { data, fport });
-                    }
-                    Response::DownlinkReceived(fcnt)
-                };
-            }
+            return response.into();
         }
-        Response::NoUpdate
+
+        let addr = header.dev_addr();
+        let wire_fcnt = header.fcnt();
+        let Some(downlink) = self.validate_unicast(bytes, addr, wire_fcnt) else {
+            return Response::NoUpdate;
+        };
+        self.process_downlink(
+            downlink,
+            region,
+            configuration,
+            #[cfg(feature = "certification")]
+            certification,
+            #[cfg(feature = "multicast")]
+            multicast,
+            scheduler,
+            dl,
+            snr,
+            ignore_mac,
+            handler,
+            support,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn process_downlink<const D: usize>(
+        &mut self,
+        downlink: AcceptedDownlink<'_>,
+        region: &mut region::Configuration,
+        configuration: &mut super::Configuration,
+        #[cfg(feature = "certification")] certification: &mut super::certification::Certification,
+        #[cfg(feature = "multicast")] multicast: &mut super::multicast::Multicast,
+        scheduler: &mut super::scheduler::Scheduler,
+        dl: &mut Vec<Downlink, D>,
+        snr: i8,
+        ignore_mac: bool,
+        handler: &impl DeviceHandler,
+        support: ModulationSupport,
+    ) -> Response {
+        let AcceptedDownlink { fcnt, frame: decrypted } = downlink;
+        self.fcnt_down = Some(fcnt);
+        self.adr_ack_cnt = 0;
+        // Count application frames and empty ACKs before answering RxAppCntReq.
+        #[cfg(feature = "certification")]
+        if decrypted.f_port().is_some_and(|port| port > 0) || decrypted.fhdr().fctrl().ack() {
+            self.rx_app_cnt = self.rx_app_cnt.wrapping_add(1);
+        }
+
+        if !ignore_mac {
+            // Only an accepted Class A downlink ends repetition of previous answers.
+            self.uplink.clear_mac_commands(false);
+            let commands = match decrypted.frm_payload() {
+                FrmPayload::MacCommands(bytes) => bytes,
+                _ => decrypted.fhdr().f_opts(),
+            };
+            self.handle_downlink_macs(
+                configuration,
+                region,
+                parse_downlink_mac_commands(commands),
+                snr,
+                handler,
+                support,
+                scheduler,
+            );
+        }
+
+        if decrypted.is_confirmed() {
+            // RXC confirmations go out immediately, others on the next uplink.
+            self.uplink.set_downlink_confirmation(ignore_mac);
+        }
+        if self.fcnt_up_exhausted() && self.retransmissions == 0 {
+            return Response::SessionExpired;
+        }
+        // An accepted downlink ends the retransmission cycle. The frame
+        // already consumed its FCntUp when it was prepared.
+        self.retransmissions = 0;
+        if let (Some(fport), FrmPayload::Data(data)) = (decrypted.f_port(), decrypted.frm_payload())
+        {
+            #[cfg(feature = "certification")]
+            if certification.fport(fport) {
+                use crate::mac::certification::Response::*;
+                // The answer goes out as a regular uplink and carries
+                // the MAC answers queued above in FOpts, so only
+                // what the current DR leaves after the FHDR, FOpts
+                // and FPort is available for it.
+                let max_frm_payload_len = (configuration.max_uplink_payload_len(region) as usize)
+                    .saturating_sub(FHDR_MIN_LEN + self.uplink.mac_commands().len() + FPORT_LEN);
+                match certification.handle_message(
+                    data,
+                    self.rx_app_cnt,
+                    max_frm_payload_len,
+                    handler.firmware_version(),
+                    &mut self.answers,
+                ) {
+                    AdrBitChange(adr) => configuration.set_adr(adr),
+                    RegionalDutyCycleCtrl(enabled) => {
+                        scheduler.set_duty_cycle_enforcement(enabled);
+                    }
+                    DutJoinReq => {
+                        return Response::DeviceHandler(DeviceEvent::ResetMac);
+                    }
+                    DutResetReq => {
+                        return Response::DeviceHandler(DeviceEvent::ResetDevice);
+                    }
+                    DutFPort224DisableReq => {
+                        return Response::DeviceHandler(DeviceEvent::DisableFPort224);
+                    }
+                    LinkCheckReq => {
+                        return Response::LinkCheckReq;
+                    }
+                    DeviceTimeReq => {
+                        return Response::DeviceTimeReq;
+                    }
+                    TxFramesCtrlReq(ftype) => {
+                        // None is a no-op, allowing network to trigger uplinks
+                        if ftype.is_some() {
+                            self.override_confirmed = ftype
+                        }
+                    }
+                    SwitchClass(class) => {
+                        debug!("SwitchClassReq: class {}", class);
+                        return Response::DeviceHandler(DeviceEvent::SwitchClass(class));
+                    }
+                    CertificationAnswerSent => {
+                        return Response::UplinkStaged;
+                    }
+                    NoUpdate => return Response::NoUpdate,
+                }
+            }
+            // Without the McKEKey there is no remote setup, and the
+            // port is an application port like any other.
+            #[cfg(feature = "multicast")]
+            if multicast.is_remote_setup_port(fport) && multicast.mc_k_e_key.is_some() {
+                return multicast.handle_setup_message(data, &mut self.answers).into();
+            }
+
+            // heapless Vec from slice fails only if slice is too large.
+            // A data FRM payload will never exceed 256 bytes.
+            let data = Vec::from_slice(data).unwrap();
+            // TODO: propagate error type when heapless vec is full?
+            let _ = dl.push(Downlink { data, fport });
+        }
+        Response::DownlinkReceived(fcnt)
     }
 
     pub(crate) fn rx2_complete(
@@ -1081,6 +1110,68 @@ mod tests {
             RfConfig { frequency: 868_100_000, modulation: dr.modulation, max_payload_len: 255 };
         let mut dl: heapless::Vec<Downlink, 1> = heapless::Vec::new();
         mac.handle_rx::<256, 1>(&mut rx, &mut dl, 10, &rf_config, &())
+    }
+
+    #[test]
+    fn rejected_downlinks_preserve_pending_mac_answers() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        // RXTimingSetupAns is repeated until the next accepted Class A downlink.
+        handle_downlink_with_fopts(&mut mac, &[0x08, 0x01]);
+        let mut buf = RadioBuffer::<256>::new();
+        let data = SendData { data: &[1], fport: 1, confirmed: false };
+        mac.send(&mut SeqRng(0), &mut buf, &data, None).unwrap();
+        assert_eq!(mac.pending_mac_commands(), &[0x08]);
+
+        // A duplicate, then a fresh wire counter with a MIC for the wrong epoch.
+        for fcnt in [0, 0x1_0001] {
+            let response = handle_downlink_on_port_with_fopts(&mut mac, &[], 1, &[1], fcnt, false);
+            assert!(matches!(response, Response::NoUpdate));
+            assert_eq!(mac.pending_mac_commands(), &[0x08]);
+        }
+
+        // The valid frame clears the old answer and queues DutyCycleAns.
+        handle_downlink_on_port_with_fopts(&mut mac, &[0x04, 0x00], 1, &[1], 1, false);
+        assert_eq!(mac.pending_mac_commands(), &[0x04]);
+    }
+
+    #[cfg(feature = "certification")]
+    #[test]
+    fn rx_app_cnt_only_counts_accepted_downlinks() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        for (fcnt, count) in [(0, 1), (0, 1), (0x1_0001, 1), (1, 2)] {
+            handle_downlink_on_port_with_fopts(&mut mac, &[], 1, &[1], fcnt, false);
+            assert_eq!(mac.get_session().unwrap().rx_app_cnt, count);
+        }
+    }
+
+    #[test]
+    fn only_downlinks_for_this_device_can_update_the_session() {
+        let mut mac = eu868_mac();
+        mac.set_session(session());
+        let dr = mac.region.get_datarate(5).unwrap();
+        let rf =
+            RfConfig { frequency: 868_100_000, modulation: dr.modulation, max_payload_len: 255 };
+        let mut dl = heapless::Vec::<Downlink, 1>::new();
+        let nwk = DefaultCrypto::new(NwkSKey::from([2; 16]).inner());
+        let app = DefaultCrypto::new(AppSKey::from([1; 16]).inner());
+        for (frame_type, addr) in
+            [(DataFrameType::UnconfirmedUp, 1), (DataFrameType::UnconfirmedDown, 2)]
+        {
+            let mut buf = [0; 256];
+            let frame = DataFrame {
+                frame_type,
+                dev_addr: DevAddr::from_value(addr),
+                payload: Payload::Data { f_port: NonZeroU8::new(1).unwrap(), data: &[1] },
+                ..Default::default()
+            };
+            let mut rx = RadioBuffer::<256>::new();
+            rx.extend_from_slice(frame.build_into(&mut buf, &nwk, Some(&app)).unwrap()).unwrap();
+            assert!(matches!(mac.handle_rx(&mut rx, &mut dl, 0, &rf, &()), Response::NoUpdate));
+            assert_eq!(mac.get_session().unwrap().fcnt_down(), None);
+            assert!(dl.is_empty());
+        }
     }
 
     #[test]

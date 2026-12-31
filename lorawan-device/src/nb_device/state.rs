@@ -506,10 +506,8 @@ impl WaitingForRx {
         )
     }
 
-    /// Handle the outcome of a completed RX window (or an early exit, eg: an
-    /// oversized downlink): if the MAC wants to retransmit the current frame
-    /// (NbTrans), re-arm the radio with the retained copy; otherwise complete
-    /// the uplink cycle.
+    /// After a downlink or RX2 timeout, retransmit the retained frame if the
+    /// MAC requests another transmission, otherwise complete the uplink cycle.
     fn complete_or_retransmit<
         R: radio::PhyRxTx + Timings,
         RNG: RngCore,
