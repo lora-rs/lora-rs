@@ -138,6 +138,13 @@ async fn lora_task(
             Timer::after(Duration::from_millis(u64::from(*remaining_ms))).await;
             continue;
         }
+        if let Ok(JoinResponse::CompletionDeferred(remaining_ms)) = &join_result {
+            // Joined: the completion uplink is blocked, but the session is
+            // good. Wait out the backoff instead of joining again.
+            info!("Completion deferred: continuing after {} ms", remaining_ms);
+            Timer::after(Duration::from_millis(u64::from(*remaining_ms))).await;
+            break;
+        }
         info!("Join failed: {:?}. Retrying...", join_result);
     }
 

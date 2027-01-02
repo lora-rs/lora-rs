@@ -150,9 +150,15 @@ pub enum SendResponse {
 pub enum JoinResponse {
     JoinSuccess,
     NoJoinAccept,
-    /// Duty-cycle silence, network or regional, is still due.
-    /// Wait the given milliseconds before the next transmission.
+    /// The MAC refused the Join-Request while duty-cycle silence, network or
+    /// regional, is still due. The device is not joined: wait the given
+    /// milliseconds and retry the join.
     DutyCycleBackoff(u32),
+    /// The join succeeded and the session is established, but duty-cycle
+    /// limits still block the Class C completion uplink. Do not join
+    /// again: wait the given milliseconds, then keep using the session.
+    #[cfg(feature = "class-c")]
+    CompletionDeferred(u32),
     /// The network never answered the Class C join completion uplinks.
     /// Although the session stays usable, the application should join again.
     #[cfg(feature = "class-c")]
@@ -586,7 +592,7 @@ where
     /// `JoinResponse::JoinTimeout`. Although the session stays usable, the
     /// application should start a new join. If duty-cycle limits still block
     /// the first completion uplink after three waits, join() returns
-    /// `JoinResponse::DutyCycleBackoff` with the remaining wait. MAC and
+    /// `JoinResponse::CompletionDeferred` with the remaining wait. MAC and
     /// radio failures propagate to the caller.
     pub async fn join(&mut self, join_mode: &JoinMode) -> Result<JoinResponse, Error<R::PhyError>> {
         match join_mode {
@@ -744,7 +750,7 @@ where
                 Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
                     if backoffs >= BACKOFF_RETRIES {
                         debug!("Class C join completion uplink deferred: the band is still full");
-                        return Ok(JoinResponse::DutyCycleBackoff(remaining_ms));
+                        return Ok(JoinResponse::CompletionDeferred(remaining_ms));
                     }
                     backoffs += 1;
                     debug!("Class C join completion uplink: waiting {} ms", remaining_ms);
