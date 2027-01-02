@@ -57,7 +57,8 @@ use self::radio::RxStatus;
 
 /// A join request just charged the band, so the first completion uplink
 /// may be refused. join() waits each refusal out up to this bound, then
-/// returns the remaining duty-cycle backoff.
+/// returns the remaining duty-cycle backoff. join_with_completion_timeout() limits
+/// the cumulative wait instead.
 #[cfg(feature = "class-c")]
 const BACKOFF_RETRIES: u8 = 3;
 
@@ -593,8 +594,42 @@ where
     /// application should start a new join. If duty-cycle limits still block
     /// the first completion uplink after three waits, join() returns
     /// `JoinResponse::CompletionDeferred` with the remaining wait. MAC and
-    /// radio failures propagate to the caller.
+    /// radio failures propagate to the caller. Use
+    /// [`join_with_completion_timeout`](Self::join_with_completion_timeout) to limit that wait.
     pub async fn join(&mut self, join_mode: &JoinMode) -> Result<JoinResponse, Error<R::PhyError>> {
+        self.join_inner(join_mode, None).await
+    }
+
+    /// Join like [`join`](Self::join), limiting the cumulative duty-cycle
+    /// wait a Class C join completion may spend to `timeout_secs`.
+    ///
+    /// A full band refuses each completion uplink and demands waits that
+    /// can run for minutes. Once the next wait would exceed the limit, the
+    /// join returns `JoinResponse::CompletionDeferred` with the full
+    /// remaining wait instead of blocking. A `timeout_secs` of 0 lifts the
+    /// limit and the join runs as [`join`](Self::join) does.
+    ///
+    /// The limit covers only the waits between completion attempts, not the
+    /// repetitions, their RX windows, or the join request's own backoff.
+    /// The limit is in seconds. The returned backoff is in milliseconds.
+    #[cfg(feature = "class-c")]
+    pub async fn join_with_completion_timeout(
+        &mut self,
+        join_mode: &JoinMode,
+        timeout_secs: u16,
+    ) -> Result<JoinResponse, Error<R::PhyError>> {
+        let limit_ms = (timeout_secs != 0).then_some(u64::from(timeout_secs) * 1000);
+        self.join_inner(join_mode, limit_ms).await
+    }
+
+    async fn join_inner(
+        &mut self,
+        join_mode: &JoinMode,
+        completion_wait_limit_ms: Option<u64>,
+    ) -> Result<JoinResponse, Error<R::PhyError>> {
+        // Without Class C there is no completion wait to limit.
+        #[cfg(not(feature = "class-c"))]
+        let _ = completion_wait_limit_ms;
         match join_mode {
             JoinMode::OTAA { deveui, appeui, appkey } => {
                 let (tx_config, rx_windows, _) = match self.mac.join_otaa::<G, N>(
@@ -639,7 +674,10 @@ where
                             device: self,
                             finish: |d| d.mac.end_class_c_join_completion(),
                         };
-                        return guard.device.send_join_completion_uplink().await;
+                        return guard
+                            .device
+                            .send_join_completion_uplink(completion_wait_limit_ms)
+                            .await;
                     }
                 }
                 Ok(response.into())
@@ -735,10 +773,15 @@ where
     ///
     /// A join request just charged the band, so the first attempt may be
     /// refused. join() waits each refusal out, up to the backoff bound.
+    /// join_with_completion_timeout() limits the cumulative wait.
     #[cfg(feature = "class-c")]
-    async fn send_join_completion_uplink(&mut self) -> Result<JoinResponse, Error<R::PhyError>> {
+    async fn send_join_completion_uplink(
+        &mut self,
+        completion_wait_limit_ms: Option<u64>,
+    ) -> Result<JoinResponse, Error<R::PhyError>> {
         let empty = SendData { data: &[], fport: 0, confirmed: true };
         let mut backoffs = 0;
+        let mut waited_ms: u64 = 0;
         let (tx_config, rx_windows) = loop {
             match self.mac.send::<G, N>(
                 &mut self.rng,
@@ -748,11 +791,20 @@ where
             ) {
                 Ok((tx_config, rx_windows, _)) => break (tx_config, rx_windows),
                 Err(mac::Error::DutyCycleBackoff { remaining_ms }) => {
+                    // The limit bounds the cumulative wait: return the full
+                    // remaining wait instead of blocking.
+                    if completion_wait_limit_ms.is_some_and(|limit_ms| {
+                        waited_ms.saturating_add(u64::from(remaining_ms)) > limit_ms
+                    }) {
+                        debug!("Class C join completion uplink deferred: the wait limit is spent");
+                        return Ok(JoinResponse::CompletionDeferred(remaining_ms));
+                    }
                     if backoffs >= BACKOFF_RETRIES {
                         debug!("Class C join completion uplink deferred: the band is still full");
                         return Ok(JoinResponse::CompletionDeferred(remaining_ms));
                     }
                     backoffs += 1;
+                    waited_ms = waited_ms.saturating_add(u64::from(remaining_ms));
                     debug!("Class C join completion uplink: waiting {} ms", remaining_ms);
                     self.timer.delay_ms(u64::from(remaining_ms)).await;
                 }

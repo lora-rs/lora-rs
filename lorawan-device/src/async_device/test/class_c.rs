@@ -474,6 +474,61 @@ async fn eu868_class_c_join_completion_leaves_the_band_open_for_a_rejoin() {
     r.expect_no_join_accept();
 }
 
+/// A full band can make the first completion uplink wait for a long
+/// duty-cycle backoff. join_with_completion_timeout returns that backoff
+/// at once when the limit is below it, instead of blocking the join.
+#[tokio::test]
+async fn eu868_completion_timeout_limits_the_completion_backoff() {
+    let (radio, timer, mut device) =
+        util::setup_with_region(crate::region::EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    // The network answers the join but never the completion: the repetitions
+    // run to the bound and fill the 1 % band.
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_join_timeout();
+
+    // The band is full, so the next completion uplink is refused with a
+    // long backoff.
+    let limit_secs = 1;
+    let r = net
+        .join_with_completion_timeout(
+            ExchangeAction::rx1(Pkt::join_accept().join_nonce(2)),
+            limit_secs,
+        )
+        .await;
+    match r.response() {
+        Ok(crate::async_device::JoinResponse::CompletionDeferred(remaining_ms)) => {
+            assert!(
+                u64::from(*remaining_ms) > u64::from(limit_secs) * 1000,
+                "the limit returns only a backoff shorter than the limit: {remaining_ms} ms"
+            );
+        }
+        other => panic!("expected CompletionDeferred, got {other:?}"),
+    }
+}
+
+/// A zero timeout lifts the limit: the join waits the completion backoff out
+/// like join() does, and the silent network still ends it on the timeout.
+#[tokio::test]
+async fn eu868_completion_timeout_zero_waits_the_completion_backoff_out() {
+    let (radio, timer, mut device) =
+        util::setup_with_region(crate::region::EU868::new_eu868().into());
+    device.enable_class_c();
+    let mut net = Net::new(radio, timer, device).await;
+
+    let r = net.join(ExchangeAction::rx1(Pkt::join_accept())).await;
+    r.expect_join_timeout();
+
+    // The join waits out the full backoff and the completion runs again.
+    // The network answers neither, so the repetition bound ends it.
+    let r = net
+        .join_with_completion_timeout(ExchangeAction::rx1(Pkt::join_accept().join_nonce(2)), 0)
+        .await;
+    r.expect_join_timeout();
+}
+
 /// After join() reports the completion timeout the session stays usable.
 /// The application's next uplink is still confirmed, but it is one frame
 /// with the application's repetition count, not another run to the

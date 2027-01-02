@@ -157,6 +157,33 @@ where
         r
     }
 
+    /// Run one OTAA join with the test credentials, limiting the Class C
+    /// completion's duty-cycle wait to `timeout_secs`. The network acts per
+    /// `action`.
+    #[cfg(feature = "class-c")]
+    pub async fn join_with_completion_timeout(
+        &mut self,
+        action: ExchangeAction,
+        timeout_secs: u16,
+    ) -> JoinResult {
+        let r = self
+            .drive(
+                |mut device| async move {
+                    let response = device
+                        .join_with_completion_timeout(&get_otaa_credentials(), timeout_secs)
+                        .await;
+                    (device, response)
+                },
+                action,
+            )
+            .await;
+        if matches!(r.response, Ok(JoinResponse::JoinSuccess)) {
+            self.keys = SessionKeys::of(self.device());
+            self.fcnt_down = 0;
+        }
+        r
+    }
+
     /// Run one `rxc_listen`: the network delivers `frames` one by one into
     /// the RXC listen, waiting for the device to consume each. The listen
     /// must end on the last frame; uplinks the device transmits in answer

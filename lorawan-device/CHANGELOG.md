@@ -79,6 +79,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
     the new `JoinResponse::CompletionDeferred`: the session is established,
     so the application waits out the backoff and keeps using it instead of
     joining again
+  - Add `join_with_completion_timeout()` which limits the cumulative
+    duty-cycle wait a completion may spend, in seconds. A zero limit lifts
+    it and the join runs as `join()` does
   - previously the application had to send the confirmed uplinks itself
 - Add `device.take_payload_dropped()` which signals the application to handle
   cases where pending MAC answers do not fit in FOpts, are sent automatically
