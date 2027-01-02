@@ -281,6 +281,14 @@ impl<R: DynamicChannelRegion> RegionHandler for DynamicChannelPlan<R> {
         }
     }
 
+    #[cfg(feature = "class-c")]
+    fn join_request_toa_ms(&self, len: u8) -> u32 {
+        let datarate = R::datarates()[R::join_datarate() as usize]
+            .as_ref()
+            .expect("the region lists its join datarate");
+        crate::mac::frame_airtime_ms(&datarate.modulation, len)
+    }
+
     fn select_tx_channel<RNG: RngCore>(
         &mut self,
         rng: &mut RNG,

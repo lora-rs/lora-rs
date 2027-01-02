@@ -15,14 +15,16 @@ use super::{
     timer::{TimerChannel, TimerKind},
 };
 use crate::DeviceHandler;
-use crate::async_device::{Error, JoinResponse, SendResponse, radio::RxConfig};
+use crate::async_device::{Error, JoinMode, JoinResponse, SendResponse, radio::RxConfig};
 use crate::nvm::{NoNvm, NonVolatileStoreSync};
 use crate::test_util::{Uplink, get_dev_addr, get_key, get_network_crypto, get_otaa_credentials};
 use crate::{AppSKey, NwkSKey};
 use core::num::NonZeroU8;
 use lorawan::creator::{DataFrame, JoinAccept, Payload};
 use lorawan::default_crypto::{DefaultCrypto, DefaultNetworkCrypto};
-use lorawan::parser::{CfList, DataFrameType, JoinNonce, NetId};
+use lorawan::parser::{
+    CfList, DataFrameType, DecryptedJoinAcceptPayload, DevNonce, JoinNonce, NetId,
+};
 use lorawan::types::DLSettings;
 use rand_core::{OsRng, RngCore};
 use std::future::Future;
@@ -63,6 +65,22 @@ impl SessionKeys {
             Some(session) => Self { nwk: *session.nwkskey(), app: *session.appskey() },
             // No session yet: the one a join creates is not known in advance.
             None => Self { nwk: NwkSKey::from(get_key()), app: AppSKey::from(get_key()) },
+        }
+    }
+
+    /// The keys a JoinAccept derives: the device decrypts it with the AppKey
+    /// and derives the session keys with the join request's DevNonce.
+    fn from_join_accept(bytes: &mut [u8], dev_nonce: DevNonce) -> Self {
+        let appkey = match get_otaa_credentials() {
+            JoinMode::OTAA { appkey, .. } => appkey,
+            _ => unreachable!("the test credentials are OTAA"),
+        };
+        let crypto = DefaultCrypto::new(appkey.inner());
+        let decrypt = DecryptedJoinAcceptPayload::check_mic_and_decrypt_in_place(bytes, &crypto)
+            .expect("the JoinAccept the device accepts decrypts");
+        Self {
+            nwk: decrypt.derive_nwkskey(dev_nonce, &crypto),
+            app: decrypt.derive_appskey(dev_nonce, &crypto),
         }
     }
 }
@@ -133,6 +151,33 @@ where
             .await;
         if matches!(r.response, Ok(JoinResponse::JoinSuccess)) {
             // A new session: fresh keys, and the downlink counter starts over.
+            self.keys = SessionKeys::of(self.device());
+            self.fcnt_down = 0;
+        }
+        r
+    }
+
+    /// Run one OTAA join with the test credentials, limiting the Class C
+    /// completion's duty-cycle wait to `timeout_secs`. The network acts per
+    /// `action`.
+    #[cfg(feature = "class-c")]
+    pub async fn join_with_completion_timeout(
+        &mut self,
+        action: ExchangeAction,
+        timeout_secs: u16,
+    ) -> JoinResult {
+        let r = self
+            .drive(
+                |mut device| async move {
+                    let response = device
+                        .join_with_completion_timeout(&get_otaa_credentials(), timeout_secs)
+                        .await;
+                    (device, response)
+                },
+                action,
+            )
+            .await;
+        if matches!(r.response, Ok(JoinResponse::JoinSuccess)) {
             self.keys = SessionKeys::of(self.device());
             self.fcnt_down = 0;
         }
@@ -303,6 +348,16 @@ where
         let fcnt = self.fcnt_down;
         let mut buf = [0u8; 256];
         let len = pkt.build(&mut buf, fcnt, &self.keys);
+        // The JoinAccept gives the device new session keys, so re-derive them
+        // or the device drops the harness's downlinks. The derivation decrypts
+        // in place, so run it on a copy: the radio needs the original frame.
+        if let PktKind::JoinAccept { bad_mic: false, .. } = pkt.0
+            && let Some(uplink) = self.radio.peek_last_uplink().await
+        {
+            let dev_nonce = super::nvm::dev_nonce(&uplink);
+            let mut join_accept = buf[..len].to_vec();
+            self.keys = SessionKeys::from_join_accept(&mut join_accept, dev_nonce.into());
+        }
         self.radio.handle_frame(buf[..len].to_vec()).await;
         if pkt.consumes_fcnt_down() {
             self.fcnt_down += 1;
@@ -713,7 +768,17 @@ impl JoinResult {
         }
     }
 
-    /// Assert the join timed out.
+    /// Assert the join timed out: the network never answered the join
+    /// completion uplinks.
+    #[cfg(feature = "class-c")]
+    pub fn expect_join_timeout(&self) {
+        match &self.response {
+            Ok(JoinResponse::JoinTimeout) => {}
+            other => panic!("expected JoinTimeout, got {other:?}"),
+        }
+    }
+
+    /// Assert the network did not answer the join request.
     pub fn expect_no_join_accept(&self) {
         match &self.response {
             Ok(JoinResponse::NoJoinAccept) => {}
@@ -818,6 +883,35 @@ mod tests {
         // NbTrans = 1: there is no window 3
         let action = ExchangeAction::none().in_window(3, Pkt::mac("0350070001"));
         net.exchange(&[1, 2, 3], 3, false, action).await;
+    }
+
+    #[cfg(feature = "class-c")]
+    #[tokio::test]
+    async fn cancelling_class_c_join_releases_the_completion_bound() {
+        let (radio, timer, mut device) = util::setup();
+        device.enable_class_c();
+        let mut buf = [0; 256];
+        let len = Pkt::join_accept().build(&mut buf, 0, &SessionKeys::of(&device));
+        let credentials = get_otaa_credentials();
+
+        // Drop join() once the first completion uplink is waiting for RX1.
+        tokio::select! {
+            result = device.join(&credentials) => panic!("join ended early: {result:?}"),
+            _ = tokio::time::sleep(STUCK) => panic!("completion never reached RX1"),
+            _ = async {
+                timer.wait_armed(1).await;
+                timer.fire_most_recent().await;
+                radio.handle_frame(buf[..len].to_vec()).await;
+                timer.wait_armed(2).await;
+            } => {}
+        }
+        assert_eq!(radio.take_uplinks().await.len(), 2);
+
+        // Confirmation is still required, but the application gets its own NbTrans.
+        let mut net = Net::new(radio, timer, device).await;
+        let r = net.exchange(&[1], 3, false, ExchangeAction::none()).await;
+        r.expect_no_ack();
+        assert_eq!(r.uplinks().len(), 1);
     }
 
     #[tokio::test]

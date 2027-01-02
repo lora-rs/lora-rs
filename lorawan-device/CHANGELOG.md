@@ -70,6 +70,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
   - Handle `SwitchClassReq`
 - Add `Device::device_class()`, reporting the device class as
   `lorawan::types::DeviceClass` (Class A, B, or C). Defaults to Class A.
+- class-c: `join()` owns the join-completion procedure in `async_device`
+  - confirmed uplinks repeat until the network's first downlink
+  - when the network never answers within the repetition bound, `join()`
+    reports the new `JoinResponse::JoinTimeout`: the session stays usable,
+    but the application should join again
+  - when duty-cycle limits still block a completion uplink, `join()` reports
+    the new `JoinResponse::CompletionDeferred`: the session is established,
+    so the application waits out the backoff and keeps using it instead of
+    joining again
+  - Add `join_with_completion_timeout()` which limits the cumulative
+    duty-cycle wait a completion may spend, in seconds. A zero limit lifts
+    it and the join runs as `join()` does
+  - previously the application had to send the confirmed uplinks itself
 - Add `device.take_payload_dropped()` which signals the application to handle
   cases where pending MAC answers do not fit in FOpts, are sent automatically
   in FPort 0, and the application payload is dropped
